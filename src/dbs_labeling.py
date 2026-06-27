@@ -1,19 +1,18 @@
 import sys
 import os
-import json
-from typing import Tuple
+from typing import Tuple, Dict
 
 import numpy as np
 import nibabel as nib
-from scipy.ndimage import center_of_mass, binary_dilation, binary_erosion, rotate
 from PyQt5 import QtWidgets, QtCore, QtGui
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 from matplotlib.backend_bases import MouseEvent
 import matplotlib.patches as patches
 
-from utils import load_volume, label_structure, resource_path, fast_mri_slice_upsample, fast_seg_slice_upsample
+from utils import load_volume, resource_path, fast_mri_slice_upsample, fast_seg_slice_upsample
 import enhance
+import segmenting
 
 
 # ------------------------------------------------------------
@@ -38,16 +37,13 @@ class LabelPanel(QtWidgets.QWidget):
         
         self.setMaximumWidth(220)
 
-    def set_labels(self, seg_colors, seg_names=None):
+    def set_labels(self, segmentations: Dict):
         self.label_list.clear()
-        for index, color in seg_colors.items():
-            if seg_names is not None:
-                label_name = seg_names[index]["name"]
-                item = QtWidgets.QListWidgetItem(f"{index} . {label_name}")
-            else:
-                item = QtWidgets.QListWidgetItem(f"Label {index}")
+        for index, seg in segmentations.items():
+            label_name = seg["name"]
+            item = QtWidgets.QListWidgetItem(f"{index} . {label_name}")
             pix = QtGui.QPixmap(20,20)
-            pix.fill(QtGui.QColor(*(int(c*255) for c in color)))
+            pix.fill(QtGui.QColor(*(int(c*255) for c in seg["color"])))
             item.setIcon(QtGui.QIcon(pix))
             item.setData(QtCore.Qt.UserRole, index)
             self.label_list.addItem(item)
@@ -56,7 +52,8 @@ class LabelPanel(QtWidgets.QWidget):
         label_idx = item.data(QtCore.Qt.UserRole)
         self.current_label_display.setText(f"Selected Label: {label_idx}")
         self.label_selected.emit(label_idx)
-        
+
+
 class SliceCanvas(FigureCanvas):
     """A matplotlib canvas showing a single 2D slice with a red crosshair."""
     def __init__(self, parent=None, title=""):
@@ -335,20 +332,25 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.affine = None
         self.shape = None  # (X, Y, Z)
         self.pos = None
-        self.seg_volume = None
-        self.seg_rgba = None
-        self.active_label = None
-        self.label_colors = {}
-        self.structures = None # dict of mapping from label index to its prperty dict
-        self.focused_canvas = None
+
         self.t1_volume = None
         self.t1_affine = None
         self.t2_volume = None
         self.t2_affine = None
         self.current_modality = "T1"   # "T1" or "T2"
+
+        self.patient_id = "000"
+
+        self.segmentation_exists = False
+        self.thresholds = [0., 0.00001, 0.001, 0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.99, 0.9999, 0.999999, 0.9999999, 1.]
+        self.seg_volume_rgb = None
+        self.active_label = None
+        self.focused_canvas = None
+        self.labels = dict()
+        
         self.brainmask = None
         self.second_rio_mask = None
-        
+
         self.brush_enabled = False
         self.brush_color = (1.0, 0.0, 0.0, 0.25)  # default RGBA
         self.brush_radius = 1
@@ -367,13 +369,13 @@ class ViewerApp(QtWidgets.QMainWindow):
         toolbar = QtWidgets.QToolBar("MainToolbar")
         self.addToolBar(QtCore.Qt.TopToolBarArea, toolbar)
 
-        load_btn = QtWidgets.QAction("Load T1 NIfTI...", self)
+        load_btn = QtWidgets.QAction("Load T1 NIfTI", self)
         load_btn.triggered.connect(self._load_t1_volume)
         toolbar.addAction(load_btn)
 
         toolbar.addSeparator()
 
-        load_t2_btn = QtWidgets.QAction("Load T2 NIfTI...", self)
+        load_t2_btn = QtWidgets.QAction("Load T2 NIfTI", self)
         load_t2_btn.triggered.connect(self._load_t2_volume)
         toolbar.addAction(load_t2_btn)
 
@@ -394,21 +396,15 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         toolbar.addSeparator()
 
-        load_seg_btn = QtWidgets.QAction("Load Segmentation NIfTI...", self)
-        load_seg_btn.triggered.connect(self._load_segmentation_nifti)
+        load_seg_btn = QtWidgets.QAction("Load Segmentation Files", self)
+        load_seg_btn.triggered.connect(self._load_segmentations)
         toolbar.addAction(load_seg_btn)
 
         toolbar.addSeparator()
 
-        save_seg_btn = QtWidgets.QAction("Save Segmentation NIfTI...", self)
+        save_seg_btn = QtWidgets.QAction("Save Segmentation NIfTI", self)
         save_seg_btn.triggered.connect(self._save_segmentation_nifti)
         toolbar.addAction(save_seg_btn)
-
-        toolbar.addSeparator()
-
-        reload_seg_btn = QtWidgets.QAction("Reload Segmentation", self)
-        reload_seg_btn.triggered.connect(self._reload_segmentation_nifti)
-        toolbar.addAction(reload_seg_btn)
 
         toolbar.addSeparator()
 
@@ -639,6 +635,8 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.pos is not None:
             message = f"position (x,y,z): {self.pos[0]}, {self.pos[1]}, {self.pos[2]}    "
             message += f"resolution: {self.shape[0] * self.upsample_factor:.0f}, {self.shape[1] * self.upsample_factor:.0f}, {self.shape[2] * self.upsample_factor:.0f}"
+            if self.active_label is not None:
+                message += f"    selected label's scale threshold: {1 - self.thresholds[self.labels[self.active_label]["threshold"]]}"
             self.status.showMessage(message)
 
     # ---------------- Visual Filters Toolbar callbaccks -----------
@@ -697,8 +695,8 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.seg_rgba is not None and self.seg_checkbox.isChecked():
-            seg_slice2d = self._make_seg_overlay(self.seg_rgba[:, :, self.pos[2]])
+        if self.segmentation_exists and self.seg_checkbox.isChecked():
+            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, :, self.pos[2]])
             if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
         else:
@@ -718,8 +716,8 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.seg_rgba is not None and self.seg_checkbox.isChecked():
-            seg_slice2d = self._make_seg_overlay(self.seg_rgba[:, self.pos[1], :])
+        if self.segmentation_exists and self.seg_checkbox.isChecked():
+            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, self.pos[1], :])
             if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
         else:
@@ -739,8 +737,8 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.seg_rgba is not None and self.seg_checkbox.isChecked():
-            seg_slice2d = self._make_seg_overlay(self.seg_rgba[self.pos[0], :, :])
+        if self.segmentation_exists and self.seg_checkbox.isChecked():
+            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[self.pos[0], :, :])
             if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
         else:
@@ -750,6 +748,24 @@ class ViewerApp(QtWidgets.QMainWindow):
     def _voxel_to_display(self, v):
         return (v + 0.5) * self._init_upsample_factor
 
+# ---------------- construction of segmentation rgb volume -------------------------
+    def _construct_seg_rgb_volume(self,):
+        h, w, d = self.volume.shape
+        self.seg_volume_rgb = np.zeros((h, w, d, 4), dtype=np.float32)
+        for _, label_info in reversed(self.labels.items()):
+            color = label_info["color"]  # (R, G, B, A)
+            mask = (label_info["prob_map"] > self.thresholds[label_info["threshold"]])
+            self.seg_volume_rgb[mask, :] = color
+
+    def _construct_seg_labels(self,) -> np.ndarray:
+        h, w, d = self.volume.shape
+        seg_labels = np.zeros((h, w, d), dtype=np.uint8)
+        for label_idx, label_info in reversed(self.labels.items()):
+            mask = (label_info["prob_map"] > self.thresholds[label_info["threshold"]])
+            self.seg_volume_rgb[mask] = label_idx
+        return seg_labels
+    
+    # ---------------- Update Everything -----------------------
     def _update_all(self):
         # update 2D images
         self.axial_canvas.show_slice(*self._get_axial())
@@ -866,7 +882,7 @@ class ViewerApp(QtWidgets.QMainWindow):
                     self._clear_layout(sublayout)
 
     def _rebuild_grid_layout(self):
-        grid = self.grid_layout  # store this during __init__
+        grid = self.grid_layout
 
         # 1) Remove everything
         self._clear_layout(grid)
@@ -906,7 +922,6 @@ class ViewerApp(QtWidgets.QMainWindow):
         grid.setColumnStretch(1, 1)
 
         # 5) Update geometry
-        # self.centralWidget().updateGeometry()
         self.updateGeometry()
         self.repaint()
 
@@ -965,14 +980,14 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.active_label = label_idx
 
         # Set brush color to match the active label (with some transparency)
-        if label_idx in self.label_colors:
-            r, g, b = self.label_colors[self.active_label]
-            self.active_label_color = (r, g, b, 0.25)
+        if label_idx in self.labels:
+            r, g, b = self.labels[self.active_label]["color"][:3]
+            active_label_color = (r, g, b, 0.25)
         else:
-            self.active_label_color = (1.0, 0.0, 0.0, 0.25)
+            active_label_color = (1.0, 0.0, 0.0, 0.25)
 
         for canvas in (self.axial_canvas, self.coronal_canvas, self.sagittal_canvas):
-            canvas.set_brush_color(self.active_label_color)
+            canvas.set_brush_color(active_label_color)
 
     # ---------------- Key press handling ----------------
     def eventFilter(self, obj, event):
@@ -1047,22 +1062,6 @@ class ViewerApp(QtWidgets.QMainWindow):
         
     # ---------------- Label manipulation in 3D ----------------
     def _move_label_3d(self, arrow_key):
-        label = self.active_label
-        rgba = self.seg_rgba
-        H, W, D, _ = rgba.shape
-        
-        # Get RGBA tuple for this label (e.g., (255,0,0,255))
-        color = self.label_colors[label]
-        color = color + (1.0,)  # add alpha=1.0
-        color = np.array(color, dtype=np.float32)
-
-        # Step 1 — find voxels of this label (3-D coordinates)
-        mask = np.all(rgba == color, axis=-1)
-        coords = np.array(np.where(mask)).T   # shape (N,3)
-        if coords.size == 0:
-            return
-
-        # Step 2 — compute translation vector
         dx = dy = dz = 0
         
         if self.focused_canvas.title == "axial":
@@ -1083,144 +1082,35 @@ class ViewerApp(QtWidgets.QMainWindow):
             if arrow_key == "left":  dy = +1
             if arrow_key == "right": dy = -1
 
-        # # Step 3 — erase old positions
-        rgba[mask] = [0, 0, 0, 0]   # or transparent background
-
-        # # Step 4 — translate coordinates
-        new_coords = coords + np.array([dx, dy, dz])
-
-        # # Clamp to boundaries
-        new_coords[:,0] = np.clip(new_coords[:,0], 0, H-1)
-        new_coords[:,1] = np.clip(new_coords[:,1], 0, W-1)
-        new_coords[:,2] = np.clip(new_coords[:,2], 0, D-1)
-
-        # # Step 5 — write label color to translated voxels
-        rgba[new_coords[:,0], new_coords[:,1], new_coords[:,2]] = color
-
-        # # Save modified volume
-        self.seg_rgba = rgba
-
-        # # Step 6 — update all canvases
+        prob = self.labels[self.active_label]["prob_map"]
+        shifted = segmenting.shift_prob_map(prob, dx, dy, dz)
+        self.labels[self.active_label]["prob_map"] = shifted
+        
+        self._construct_seg_rgb_volume()
         self._update_all()
 
     def _resize_label_3d(self, sign):
         """
-        sign = '+' expand based on probability threshold (preferred)
-        sign = '-' shrink based on probability threshold (preferred)
-        OR fallback morphological dilation/erosion.
+        sign = '+' expand based on probability threshold
+        sign = '-' shrink based on probability threshold
         """
-        label_idx = self.active_label
-        rgba = self.seg_rgba.copy()
-        H, W, D, _ = rgba.shape
-
-        # RGBA color tuple for this label
-        color = np.array(self.label_colors[label_idx] + (1.0,), dtype=np.float32)
-
-        # Extract old mask (3D boolean mask)
-        old_mask  = np.all(rgba == color, axis=-1)   # shape (H,W,D)
-        if not np.any(old_mask ):
-            return
-        
-        def place_new_structure(prob_map, threshold):
-            # Build new labeled mask from probability map
-            new_label_map = label_structure(prob_map, label_idx, threshold)   # uint8
-            new_mask_global = new_label_map == label_idx
-
-            if not np.any(new_mask_global):
-                # nothing to place -> erase old and exit
-                rgba[old_mask] = [0,0,0,0]
-                self.seg_rgba = rgba
-                self._update_all()
-                return
-
-            # Compute CoM BEFORE and AFTER
-            old_com = center_of_mass(old_mask.astype(float))
-            new_com = center_of_mass(new_mask_global.astype(float))
-
-            # For example: old_com = (y, x, z)
-            # Always convert to np.array for vector arithmetic
-            old_com = np.array(old_com)
-            new_com = np.array(new_com)
-
-            # Compute shift vector to align CoMs
-            shift = old_com - new_com   # vector of floats such as (dy, dx, dz)
-            shift = np.round(shift).astype(int)  # voxel shift
-
-            # Shift new mask safely into volume
-            new_mask_shifted = np.zeros_like(new_mask_global, dtype=bool)
-
-            ys, xs, zs = np.where(new_mask_global)
-            ys2 = ys + shift[0]
-            xs2 = xs + shift[1]
-            zs2 = zs + shift[2]
-
-            # Keep only points inside valid volume space
-            valid = (
-                (ys2 >= 0) & (ys2 < H) &
-                (xs2 >= 0) & (xs2 < W) &
-                (zs2 >= 0) & (zs2 < D)
-            )
-            ys2 = ys2[valid]
-            xs2 = xs2[valid]
-            zs2 = zs2[valid]
-            new_mask_shifted[ys2, xs2, zs2] = True
-
-            # Replace old voxels with background, write new voxels
-            rgba[old_mask] = [0,0,0,0]
-            rgba[new_mask_shifted] = color
-
-            self.seg_rgba = rgba
-            self._update_all()
-        
-        # If structure probability map is available -> use threshold method
-        if self.structures is not None:
-            thresholds = [0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
-            threshold_idx = self.structures[label_idx]["threshold"]
-            if threshold_idx >= 0 and threshold_idx <= 10:
-                prob_map = self.structures[label_idx]["nifti"]
-                if sign == "+":
-                    threshold_idx -= 1
-                    self.structures[label_idx]["threshold"] = threshold_idx
-                    if threshold_idx >= 0:
-                        place_new_structure(prob_map, threshold = thresholds[threshold_idx])
-                        return
-                if sign == "-":
-                    threshold_idx += 1
-                    self.structures[label_idx]["threshold"] = threshold_idx
-                    if threshold_idx <= 10:
-                        place_new_structure(prob_map, threshold = thresholds[threshold_idx])
-                        return
-            else:
-                if sign == "+":
-                    threshold_idx -= 1
-                elif sign == "-":
-                    threshold_idx += 1
-                self.structures[label_idx]["threshold"] = threshold_idx
-
-        # morphological op
+        threshold_idx = self.labels[self.active_label]["threshold"]
         if sign == "+":
-            new_mask = binary_dilation(old_mask, iterations=1)
-        else:  # sign == "-"
-            new_mask = binary_erosion(old_mask, iterations=1)
+            threshold_idx -= 1
+        if sign == "-":
+            threshold_idx += 1
 
-        # erase old voxels
-        rgba[old_mask] = [0,0,0,0]
+        if threshold_idx < 0:
+            threshold_idx = 0
+        elif threshold_idx >= len(self.thresholds):
+            threshold_idx = len(self.thresholds) - 1
 
-        # write new voxels
-        rgba[new_mask] = color
-
-        # update state
-        self.seg_rgba = rgba
+        self.labels[self.active_label]["threshold"] = threshold_idx
+        self._construct_seg_rgb_volume()
         self._update_all()
 
     def _rotate_label_3d(self, angle_deg=5):
-        axis = {"axial":"z", "coronal":"y", "sagittal":"x"}[self.focused_canvas.title]
-        if axis == "x":
-            rotated = rotate(self.seg_rgba, angle_deg, axes=(1,2), reshape=False, order=0, mode='constant', cval=0,)
-        elif axis == "y":
-            rotated = rotate(self.seg_rgba, angle_deg, axes=(0,2), reshape=False, order=0, mode='constant', cval=0,)
-        else: # z
-            rotated = rotate(self.seg_rgba, angle_deg, axes=(0,1), reshape=False, order=0, mode='constant', cval=0,)
+        pass
 
     # ---------------- Brush Toolbar callbacks ---------------
     def _toggle_brush_mode(self, enabled):
@@ -1251,6 +1141,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         cx += 1 # because of a half-pixel coordinate mismatch between matplotlib and the data
 
         self._paint_circle(canvas, cx, cy)
+        self._construct_seg_rgb_volume()
         self._update_all()
 
     def _paint_circle(self, canvas, cx, cy):
@@ -1297,11 +1188,10 @@ class ViewerApp(QtWidgets.QMainWindow):
         )
 
     def _write_seg_voxel(self, i, j, k):
-        color = np.array(self.label_colors[self.active_label] + (1.0,), dtype=np.float32)
         if self.brush_mode == "paint":
-            self.seg_rgba[i, j, k] = color
+            self.labels[self.active_label]["prob_map"][i, j, k] = 1.
         else:
-            self.seg_rgba[i, j, k] = (0., 0., 0., 0.)
+            self.labels[self.active_label]["prob_map"][i, j, k] = 0.
 
     # ---------- Selecting Main Volume showed (T1 or T2) -----------------
     def _change_modality(self):
@@ -1382,10 +1272,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         if not path:
             return
         
-        patient_id = os.path.basename(path).split("_")[1]
-        masks_path = os.path.join(os.path.dirname(path), "masks")
-        self.brainmask = load_volume(os.path.join(masks_path, f"brain_mask_of_subject_{patient_id}.nii.gz"))[0].astype(np.int8)
-        self.second_roi_mask = load_volume(os.path.join(masks_path, f"second_subcortical_mask_of_subject_{patient_id}.nii.gz"))[0].astype(np.int8)
+        self.patient_id = os.path.basename(path).split("_")[1]
 
         data, aff = load_volume(path, np.float32)
         self.t1_volume = data.astype(np.float32)
@@ -1401,6 +1288,9 @@ class ViewerApp(QtWidgets.QMainWindow):
         )
         if not path:
             return
+        
+        self.patient_id = os.path.basename(path).split("_")[1]
+
         data, aff = load_volume(path, np.float32)
         self.t2_volume = data.astype(np.float32)
         self.t2_affine = aff
@@ -1449,83 +1339,61 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.upsample_factor = float(self._init_upsample_factor)
         self.upsample_slider.setValue(self._init_upsample_factor)
 
-    def _load_segmentation_nifti(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load Segmentation", "", "NIfTI (*.nii *.nii.gz)")
+    def _load_segmentations(self):
+        path = QtWidgets.QFileDialog.getExistingDirectory(
+            self,
+            "Select Segmentation Folder",
+            "",
+            QtWidgets.QFileDialog.ShowDirsOnly
+        )
+    
+        self.brainmask = load_volume(
+            os.path.join(path, f"brain_mask_of_subject_{self.patient_id}.nii.gz")
+        )[0].astype(np.int8)
+        self.second_roi_mask = load_volume(
+            os.path.join(path, f"second_subcortical_mask_of_subject_{self.patient_id}.nii.gz")
+        )[0].astype(np.int8)
+
+        rng = np.random.default_rng(0)
+        structures = {
+            "STN_lh": 1,
+            "STN_rh": 2,
+            "GPi_lh": 3,
+            "GPi_rh": 4,
+            "GPe_lh": 5,
+            "GPe_rh": 6,
+            "RN_lh": 7,
+            "RN_rh": 8
+        }
+        
+        for name, index in structures.items():
+            data, _ = load_volume(
+                os.path.join(path, f"{name}_prob_in_subject_{self.patient_id}.nii.gz"), np.float32)
+            
+            self.labels[index] = {
+                "name": name,
+                "prob_map": data,
+                "color": np.array(tuple(rng.random(3)) + (1.0,), dtype=np.float32),
+                "threshold": 10,
+            }
+
+        self.segmentation_exists = True
+        self._construct_seg_rgb_volume()
+        self.label_panel.set_labels(self.labels)
+        self._update_all()
+
+    def _save_segmentation_nifti(self):
+        if self.seg_volume_rgb is None:
+            return
+        path, x = QtWidgets.QFileDialog.getSaveFileName(self, 
+                                                        "Save Segmentation", 
+                                                        f"subject_{self.patient_id}_segmentation", 
+                                                        "NIfTI (*.nii.gz *.nii)")
         if not path:
             return
         
-        data, aff = load_volume(path)
-        assert data.shape == self.volume.shape, f"Shape mismatch: {data.shape} vs {self.volume.shape}"
-        np.testing.assert_array_equal(aff, self.affine, "Affine is not equal to main nifti file's Affine !")
-        self.seg_volume = data.astype(int)
-        labels = np.unique(self.seg_volume)
-        rng = np.random.default_rng(0)
-        self.label_colors = {
-            l: tuple(rng.random(3)) for l in labels if l != 0
-        }
-        # PRECOMPUTE RGBA SEGMENTATION
-        self._label_to_rgba(self.seg_volume)
-
-        # Read dictionary back from JSON file
-        try:
-            json_path = os.path.join(os.path.dirname(path), os.path.basename(path).replace("structures_labeled.nii.gz", "labels.json"))
-            # print(json_path)
-            with open(json_path, "r") as f:
-                structures = json.load(f)
-                # print(structures)
-                self.structures = dict()
-                for label_name, index in structures.items():
-                    # print(label_name, index)
-                    structure = dict()
-                    structure["name"] = label_name
-                    structure["threshold"] = 6
-                    structure_path = os.path.join(os.path.dirname(path), "labels", label_name + "_prob_in_" + os.path.basename(path).replace("_structures_labeled", ""))
-                    structure["nifti"] = self._load_segmentation_structure(structure_path)
-                    self.structures[index] = structure
-        except:
-            print("No data.json file found for loading label names.")
-
-        self.label_panel.set_labels(self.label_colors, self.structures)
-        self._update_all()
-
-    def _load_segmentation_structure(self, path: str):
-        data, aff = load_volume(path)
-        return data.astype(float)
-
-    def _reload_segmentation_nifti(self):
-        self._label_to_rgba(self.seg_volume)
-        if self.structures is not None:
-            for label_idx in self.structures.keys():
-                self.structures[label_idx]["threshold"] = 6
-        self._update_all()
-
-    def _label_to_rgba(self, seg_volume:np.ndarray) -> None:
-        h, w, d = seg_volume.shape
-        self.seg_rgba = np.zeros((h, w, d, 4), dtype=np.float32)
-
-        for l, color in self.label_colors.items():
-            mask = (seg_volume == l)
-            self.seg_rgba[mask, :3] = color
-            self.seg_rgba[mask,  3] = 1.0   # alpha = 1 initially
-
-    def _rgba_to_label(self, rgba_volume) -> np.ndarray:
-        seg = np.zeros(rgba_volume.shape[:3], dtype=np.int32)
-
-        for label, color in self.label_colors.items():
-            rgba_color = np.array(color + (1.0,), dtype=np.float32) # add alpha=1.0
-            mask = np.all(rgba_volume == rgba_color, axis=-1)
-            seg[mask] = label
-
-        return seg
-
-    def _save_segmentation_nifti(self):
-        if self.seg_rgba is None:
-            return
-        path, x = QtWidgets.QFileDialog.getSaveFileName(self, "Save Segmentation", "", "NIfTI (*.nii.gz *.nii)")
-        if not path:
-            return
-        seg_img = self._rgba_to_label(self.seg_rgba)
-        img = nib.Nifti1Image(seg_img, affine=self.affine)
+        segmentation = self._construct_seg_labels()
+        img = nib.Nifti1Image(segmentation, affine=self.affine)
         nib.save(img, path)
 
     def _toggle_seg_visibility(self, state):
@@ -1551,22 +1419,31 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.affine = None
         self.shape = None
         self.pos = None
-        self.seg_volume = None
-        self.seg_rgba = None
-        self.label_colors = {}
-        self.structures = None
-        self.focused_canvas = None
+
         self.t1_volume = None
         self.t1_affine = None
         self.t2_volume = None
         self.t2_affine = None
-        self.current_modality = "T1"
+
+        self.segmentation_exists = False
+        self.seg_volume_rgb = None
+        self.active_label = None
+        self.focused_canvas = None
+        self.labels = dict()
+        
+        self.brainmask = None
+        self.second_rio_mask = None
+
+        self.t1_radio.setDisabled(True)
+        self.t2_radio.setDisabled(True)
+
         self.axial_canvas.show_empty()
         self.coronal_canvas.show_empty()
         self.sagittal_canvas.show_empty()
         self.upsample_factor = float(self._init_upsample_factor)
 
     def _test_init(self):
+        self.patient_id = "001"
         data, aff = load_volume("./test_nifti_files/001/subject_001_T1_pre.nii.gz", np.float32)
         self.t1_volume = data
         self.t1_affine = aff
@@ -1578,39 +1455,37 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self.t1_radio.setEnabled(True)
         self.t2_radio.setEnabled(True)
+
         self.brainmask = load_volume("./test_nifti_files/001/masks/brain_mask_of_subject_001.nii.gz")[0].astype(np.int8)
         self.second_roi_mask = load_volume("./test_nifti_files/001/masks/second_subcortical_mask_of_subject_001.nii.gz")[0].astype(np.int8)
-        # self.third_roi_mask = load_volume("./test_nifti_files/001/masks/third_subcortical_mask_of_subject_001.nii.gz")[0].astype(int)
-        self.filter_checkbox.setChecked(True)
-        self.volume = self._apply_volume_normalization(self.t1_volume, self.brainmask)
-        # self.axial_volume = precompute_slab_volume(self.volume, axis=2, radius=1, sigma=0.8)
-        # print(50 * "-")
-        # print(self.axial_volume.shape)
-        seg, aff = load_volume("./test_nifti_files/001/subject_001_structures_labeled.nii.gz")
-        self.seg_volume = seg.astype(np.int8)
-        labels = np.unique(self.seg_volume)
-        rng = np.random.default_rng(0)
-        self.label_colors = {
-            l: tuple(rng.random(3)) for l in labels if l != 0
-        }
-        # PRECOMPUTE RGBA SEGMENTATION
-        self._label_to_rgba(self.seg_volume)
-        try:
-            json_path = "./test_nifti_files/001/subject_001_labels.json"
-            with open(json_path, "r") as f:
-                structures = json.load(f)
-                self.structures = dict()
-                for label_name, index in structures.items():
-                    structure = dict()
-                    structure["name"] = label_name
-                    structure["threshold"] = 6
-                    structure_path = f"./test_nifti_files/001/labels/{label_name}_prob_in_subject_001.nii.gz"
-                    structure["nifti"] = self._load_segmentation_structure(structure_path)
-                    self.structures[index] = structure
-        except:
-            print("No data.json file found for loading label names.")
 
-        self.label_panel.set_labels(self.label_colors, self.structures)
+        self.filter_checkbox.setChecked(True)
+        rng = np.random.default_rng(0)
+        structures = {
+            "STN_lh": 1,
+            "STN_rh": 2,
+            "GPi_lh": 3,
+            "GPi_rh": 4,
+            "GPe_lh": 5,
+            "GPe_rh": 6,
+            "RN_lh": 7,
+            "RN_rh": 8
+        }
+        
+        for name, index in structures.items():
+            data, _ = load_volume(
+                os.path.join("./test_nifti_files/001/masks/", f"{name}_prob_in_subject_{self.patient_id}.nii.gz"), np.float32)
+            
+            self.labels[index] = {
+                "name": name,
+                "prob_map": data,
+                "color": np.array(tuple(rng.random(3)) + (1.0,), dtype=np.float32),
+                "threshold": 10,
+            }
+
+        self.segmentation_exists = True
+        self._construct_seg_rgb_volume()
+        self.label_panel.set_labels(self.labels)
         self._update_all()
 
 
