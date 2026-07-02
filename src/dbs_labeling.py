@@ -362,7 +362,7 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self._init_toolbar()
         self._init_layout()
-        self._test_init() # initialize images
+        # self._test_init() # initialize images
 
     def _init_toolbar(self):
         # ----------------------- TOP TOOL BAR -----------------------
@@ -752,17 +752,17 @@ class ViewerApp(QtWidgets.QMainWindow):
     def _construct_seg_rgb_volume(self,):
         h, w, d = self.volume.shape
         self.seg_volume_rgb = np.zeros((h, w, d, 4), dtype=np.float32)
-        for _, label_info in reversed(self.labels.items()):
-            color = label_info["color"]  # (R, G, B, A)
-            mask = (label_info["prob_map"] > self.thresholds[label_info["threshold"]])
+        for _, label in reversed(self.labels.items()):
+            color = label["color"]  # (R, G, B, A)
+            mask = (label["prob_map"] > self.thresholds[label["threshold"]])
             self.seg_volume_rgb[mask, :] = color
 
     def _construct_seg_labels(self,) -> np.ndarray:
         h, w, d = self.volume.shape
         seg_labels = np.zeros((h, w, d), dtype=np.uint8)
-        for label_idx, label_info in reversed(self.labels.items()):
-            mask = (label_info["prob_map"] > self.thresholds[label_info["threshold"]])
-            self.seg_volume_rgb[mask] = label_idx
+        for label_idx, label in reversed(self.labels.items()):
+            mask = (label["prob_map"] > self.thresholds[label["threshold"]])
+            seg_labels[mask] = label_idx
         return seg_labels
     
     # ---------------- Update Everything -----------------------

@@ -20,4 +20,4 @@ def main(viewer_type: str = "dbs"):
     sys.exit(app.exec_())
 
 if __name__ == '__main__':
-    main("base")
+    main("abscess")
