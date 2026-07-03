@@ -128,30 +128,21 @@ class SliceCanvas(FigureCanvas):
             self.seg = None
         self.draw_idle()
 
-    def show_slice(self, slice2d, seg_slice2d=None, extend=None):
-        """slice2d: HxW (grayscale) or HxWx3 (RGB)"""
-        if slice2d.ndim == 3 and slice2d.shape[2] == 3:
-            slice2d = slice2d.astype(float)
-            if slice2d.max() > 1.0:
-                slice2d /= 255.0
-            cmap = None
-        else:
-            cmap = 'gray'
-
+    def show_slice(self, slice2d):
         if self.shape is None:
             self.shape = slice2d.shape[:2]
 
         if self.im is None:
             self.ax.axis('off')
-            self.im = self.ax.imshow(slice2d, cmap=cmap, aspect=self.aspect, origin='lower', interpolation='nearest', extent=extend)
+            self.im = self.ax.imshow(slice2d, cmap='gray', aspect=self.aspect, origin='lower', interpolation='nearest')
         else:
             self.im.set_data(slice2d)
-            if cmap:
-                self.im.set_clim(np.nanmin(slice2d), np.nanmax(slice2d))
+            self.im.set_clim(np.nanmin(slice2d), np.nanmax(slice2d))
         
+    def show_segmentations(self, seg_slice2d):
         if self.seg is None:
             if seg_slice2d is not None:
-                self.seg = self.ax.imshow(seg_slice2d, aspect=self.aspect, origin='lower', interpolation='nearest', extent=extend)
+                self.seg = self.ax.imshow(seg_slice2d, aspect=self.aspect, origin='lower', interpolation='nearest')
         else:
             if seg_slice2d is not None:
                 self.seg.set_data(seg_slice2d)
@@ -378,7 +369,7 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self._init_toolbar()
         self._init_layout()
-        # self._test_init() # initialize images
+        self._test_init() # initialize images
 
     def _init_toolbar(self):
         # ----------------------- TOP TOOL BAR -----------------------
@@ -860,59 +851,60 @@ class ViewerApp(QtWidgets.QMainWindow):
         overlay = np.fliplr(overlay)
         return overlay
 
-    def _get_normal_axial(self) -> Tuple[np.ndarray, np.ndarray]:
-        if self.axial_canvas_2.ax is not None:
-            self.axial_canvas_2.ax.set_xlim((1 / self.upsample_factor) * np.array(self.axial_canvas.ax.get_xlim(), dtype=np.float64))
-            self.axial_canvas_2.ax.set_ylim((1 / self.upsample_factor) * np.array(self.axial_canvas.ax.get_ylim(), dtype=np.float64))
-        slice2d = self.volume[:, :, self.pos[2]]
-        slice2d = np.fliplr(slice2d.T)
-        return slice2d, None
-
-    def _get_axial(self) -> Tuple[np.ndarray, np.ndarray]:
+    def _get_axial(self) -> np.ndarray:
         slice2d = self.volume[:, :, self.pos[2]]
         slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
 
         if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.segmentation_exists and self.seg_checkbox.isChecked():
-            seg_slice2d = self._make_seg_overlay(self.segmentation_volume_rgb[:, :, self.pos[2]])
-            if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
-                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
-        else:
-            seg_slice2d = None
-        return slice2d, seg_slice2d
+        return slice2d
 
-    def _get_coronal(self) -> Tuple[np.ndarray, np.ndarray]:
+    def _get_coronal(self) -> np.ndarray:
         slice2d = self.volume[:, self.pos[1], :]
         slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
         
         if self.upsample_enabled  and self.coronal_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.segmentation_exists and self.seg_checkbox.isChecked():
-            seg_slice2d = self._make_seg_overlay(self.segmentation_volume_rgb[:, self.pos[1], :])
-            if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
-                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
-        else:
-            seg_slice2d = None
-        return slice2d, seg_slice2d
+        return slice2d
 
-    def _get_sagittal(self) -> Tuple[np.ndarray, np.ndarray]:
+    def _get_sagittal(self) -> np.ndarray:
         slice2d = self.volume[self.pos[0], :, :]
         slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
         
         if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
+        return slice2d
+
+    def _get_axial_segmentation(self) -> np.ndarray:
+        if self.segmentation_exists and self.seg_checkbox.isChecked():
+            seg_slice2d = self._make_seg_overlay(self.segmentation_volume_rgb[:, :, self.pos[2]])
+            if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
+                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
+        else:
+            seg_slice2d = None
+        return seg_slice2d
+
+    def _get_coronal_segmentation(self) -> np.ndarray:
+        if self.segmentation_exists and self.seg_checkbox.isChecked():
+            seg_slice2d = self._make_seg_overlay(self.segmentation_volume_rgb[:, self.pos[1], :])
+            if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
+                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
+        else:
+            seg_slice2d = None
+        return seg_slice2d
+    
+    def _get_sagittal_segmentation(self) -> np.ndarray:
         if self.segmentation_exists and self.seg_checkbox.isChecked():
             seg_slice2d = self._make_seg_overlay(self.segmentation_volume_rgb[self.pos[0], :, :])
             if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
         else:
             seg_slice2d = None
-        return slice2d, seg_slice2d
-
+        return seg_slice2d
+    
     def _voxel_to_display(self, v):
         return (v + 0.5) * self._init_upsample_factor
 
@@ -946,15 +938,18 @@ class ViewerApp(QtWidgets.QMainWindow):
             seg_labels[self.ring_mask == 1] = 4
         return seg_labels
 
-    # ---------------- Update Everything -----------------------
-    def _update_all(self):
-        # update 2D images
-        self.axial_canvas.show_slice(*self._get_axial())
-        self.coronal_canvas.show_slice(*self._get_coronal())
-        self.sagittal_canvas.show_slice(*self._get_sagittal())
-        # self.axial_canvas_2.show_slice(*self._get_normal_axial())
-        
-        # update crosshairs: compute pixel coords for each canvas
+    # ---------------- Update Canvases -----------------------
+    def _update_2d_slices(self):
+        self.axial_canvas.show_slice(self._get_axial())
+        self.coronal_canvas.show_slice(self._get_coronal())
+        self.sagittal_canvas.show_slice(self._get_sagittal())
+
+    def _update_2d_segmentations(self):
+        self.axial_canvas.show_segmentations(self._get_axial_segmentation())
+        self.coronal_canvas.show_segmentations(self._get_coronal_segmentation())
+        self.sagittal_canvas.show_segmentations(self._get_sagittal_segmentation())
+
+    def _update_crosshairs(self):
         self.axial_canvas.set_crosshair(
             self._voxel_to_display(self.shape[0] - 1 - self.pos[0]),
             self._voxel_to_display(self.pos[1])
@@ -970,10 +965,7 @@ class ViewerApp(QtWidgets.QMainWindow):
             self._voxel_to_display(self.pos[2])
         )
 
-        # update 3D marker
-        self._update_status()
-
-        # sync sliders with pos[]
+    def _update_canvas_sliders(self):
         self.axial_slider.blockSignals(True)
         self.coronal_slider.blockSignals(True)
         self.sagittal_slider.blockSignals(True)
@@ -990,6 +982,22 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.coronal_label.setText(str(self.pos[1] + 1))
         self.sagittal_label.setText(str(self.pos[0] + 1))
 
+    def _update_all(self):
+        # update 2D images
+        self._update_2d_slices()
+        
+        # update 2D segmentations
+        self._update_2d_segmentations()
+        
+        # update crosshairs: compute pixel coords for each canvas
+        self._update_crosshairs()        
+
+        # update 3D marker
+        self._update_status()
+
+        # sync sliders with pos[]
+        self._update_canvas_sliders()
+
     # ---------------- Canvas click handling ----------------
     def canvas_clicked(self, canvas):
         for c in [self.axial_canvas, self.sagittal_canvas, self.coronal_canvas]:
@@ -998,8 +1006,8 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.focused_canvas = canvas
 
     def _display_to_voxel(self, xpix: float, ypix: float) -> Tuple[int, int]:
-        x = int((xpix - 0.5) / self._init_upsample_factor)
-        y = int((ypix - 0.5) / self._init_upsample_factor)
+        x = round((xpix) / self._init_upsample_factor)
+        y = round((ypix) / self._init_upsample_factor)
         return x, y
     
     # ---------------- Drag callbacks ----------------
@@ -1241,7 +1249,32 @@ class ViewerApp(QtWidgets.QMainWindow):
         
     # ---------------- Label manipulation in 3D ----------------
     def _move_label_3d(self, arrow_key):
-        pass
+        dx = dy = dz = 0
+        
+        if self.focused_canvas.title == "axial":
+            if arrow_key == "up":    dy = +1
+            if arrow_key == "down":  dy = -1
+            if arrow_key == "left":  dx = +1
+            if arrow_key == "right": dx = -1
+
+        elif self.focused_canvas.title == "coronal":
+            if arrow_key == "up":    dz = +1
+            if arrow_key == "down":  dz = -1
+            if arrow_key == "left":  dx = +1
+            if arrow_key == "right": dx = -1
+
+        elif self.focused_canvas.title == "sagittal":
+            if arrow_key == "up":    dz = +1
+            if arrow_key == "down":  dz = -1
+            if arrow_key == "left":  dy = +1
+            if arrow_key == "right": dy = -1
+
+        mask = self.labels[self.active_label]["mask"]
+        shifted = segmenting.shift_prob_map(mask, dx, dy, dz)
+        self.labels[self.active_label]["mask"][...] = shifted
+        
+        self._construct_seg_rgb_volume()
+        self._update_2d_segmentations()
 
     def _resize_label_3d(self, sign):
         """
@@ -1282,7 +1315,8 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self._paint_circle(canvas, cx, cy)
         self._construct_seg_rgb_volume()
-        self._update_all()
+        self._update_2d_segmentations()
+        self._update_status()
 
     def _paint_circle(self, canvas, cx, cy):
         rr = self.brush_radius - 1
@@ -1353,12 +1387,14 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self.labels[2] = {
             "name": "edema",
+            "mask": self.edema_mask,
             "color": (0., 0., 1., 1.),  # RGBA
         }
         self.label_panel.set_labels(self.labels)
 
         self._construct_seg_rgb_volume()
-        self._update_all()
+        self._update_2d_segmentations()
+        self._update_status()
 
     def _lesion_clip_and_add(self,):
         if self.adc_volume is None or self.brainmask is None:
@@ -1373,11 +1409,13 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self.labels[3] = {
             "name": "Abscess",
+            "mask": self.lesion_mask,
             "color": (1., 0., 0., 1.),  # RGBA
         }
         self.label_panel.set_labels(self.labels)
         self._construct_seg_rgb_volume()
-        self._update_all()
+        self._update_2d_segmentations()
+        self._update_status()
 
     def _ring_clip_and_add(self,):
         if self.t1c_volume is None or self.brainmask is None:
@@ -1392,11 +1430,13 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self.labels[4] = {
             "name": "Ring",
+            "mask": self.ring_mask,
             "color": (0., 1., 0., 1.),  # RGBA
         }
         self.label_panel.set_labels(self.labels)
         self._construct_seg_rgb_volume()
-        self._update_all()
+        self._update_2d_segmentations()
+        self._update_status()
         
     # ---------- Selecting Main Volume showed -----------------
     def _change_modality(self):
@@ -1633,6 +1673,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         
         self.labels[1] = {
             "name": "brain",
+            "mask": self.brainmask,
             "color": (1., 1., 1., 1.),  # RGBA
         }
         self.label_panel.set_labels(self.labels)
@@ -1657,18 +1698,22 @@ class ViewerApp(QtWidgets.QMainWindow):
         
         self.labels[1] = {
             "name": "brain",
+            "mask": self.brainmask,
             "color": (1., 1., 1., 1.),  # RGBA
         }
         self.labels[2] = {
             "name": "edema",
+            "mask": self.edema_mask,
             "color": (0., 0., 1., 1.),  # RGBA
         }
         self.labels[3] = {
             "name": "Abscess",
+            "mask": self.lesion_mask,
             "color": (1., 0., 0., 1.),  # RGBA
         }
         self.labels[4] = {
             "name": "Ring",
+            "mask": self.ring_mask,
             "color": (0., 1., 0., 1.),  # RGBA
         }
 
@@ -1797,6 +1842,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         
         self.labels[1] = {
             "name": "brain",
+            "mask": self.brainmask,
             "color": (1., 1., 1., 1.),  # RGBA
         }
         self.label_panel.set_labels(self.labels)
