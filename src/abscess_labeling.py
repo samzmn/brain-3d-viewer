@@ -369,7 +369,7 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self._init_toolbar()
         self._init_layout()
-        self._test_init() # initialize images
+        # self._test_init() # initialize images
 
     def _init_toolbar(self):
         # ----------------------- TOP TOOL BAR -----------------------
@@ -411,13 +411,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         toolbar.addAction(load_brain_mask_btn)
 
         toolbar.addSeparator()
-
-        load_segmentation_btn = QtWidgets.QAction("Load Segmentation", self)
-        load_segmentation_btn.triggered.connect(self._load_segmentation)
-        toolbar.addAction(load_segmentation_btn)
-
-        toolbar.addSeparator()
-
+        
         self.modality_group = QtWidgets.QButtonGroup(self)
         self.t1_radio = QtWidgets.QRadioButton("T1")
         self.t2_radio = QtWidgets.QRadioButton("T2")
@@ -447,61 +441,28 @@ class ViewerApp(QtWidgets.QMainWindow):
         toolbar.addWidget(self.t1c_radio)
 
         toolbar.addSeparator()
+        toolbar.addSeparator()
+        toolbar.addSeparator()
 
-        save_seg_btn = QtWidgets.QAction("Save Segmentation", self)
+        self.load_seg_masks_checkbox = QtWidgets.QCheckBox("With masks")
+        self.load_seg_masks_checkbox.setChecked(False)
+        toolbar.addWidget(self.load_seg_masks_checkbox)
+
+        load_segmentation_btn = QtWidgets.QAction("Load Segmentations", self)
+        load_segmentation_btn.triggered.connect(self._load_segmentation)
+        load_segmentation_btn.setFont(QtGui.QFont("Arial", 9, QtGui.QFont.Bold))
+        toolbar.addAction(load_segmentation_btn)
+
+        toolbar.addSeparator()
+
+        self.save_seg_masks_checkbox = QtWidgets.QCheckBox("With masks")
+        self.save_seg_masks_checkbox.setChecked(True)
+        toolbar.addWidget(self.save_seg_masks_checkbox)
+
+        save_seg_btn = QtWidgets.QAction("Save Segmentations", self)
         save_seg_btn.triggered.connect(self._save_segmentation_nifti)
+        save_seg_btn.setFont(QtGui.QFont("Arial", 9, QtGui.QFont.Bold))
         toolbar.addAction(save_seg_btn)
-
-        toolbar.addSeparator()
-
-        self.seg_checkbox = QtWidgets.QCheckBox("Show Segmentations")
-        self.seg_checkbox.setChecked(True)
-        self.seg_checkbox.stateChanged.connect(self._toggle_seg_visibility)
-        toolbar.addWidget(self.seg_checkbox)
-
-        toolbar.addSeparator()
-
-        self.brain_checkbox = QtWidgets.QCheckBox("Show Brain")
-        self.brain_checkbox.setChecked(True)
-        self.brain_checkbox.stateChanged.connect(self._toggle_seg_visibility)
-        toolbar.addWidget(self.brain_checkbox)
-
-        toolbar.addSeparator()
-
-        self.edema_checkbox = QtWidgets.QCheckBox("Show Edema")
-        self.edema_checkbox.setChecked(True)
-        self.edema_checkbox.stateChanged.connect(self._toggle_seg_visibility)
-        toolbar.addWidget(self.edema_checkbox)
-
-        toolbar.addSeparator()
-
-        self.lesion_checkbox = QtWidgets.QCheckBox("Show Abscess")
-        self.lesion_checkbox.setChecked(True)
-        self.lesion_checkbox.stateChanged.connect(self._toggle_seg_visibility)
-        toolbar.addWidget(self.lesion_checkbox)
-
-        toolbar.addSeparator()
-
-        self.ring_checkbox = QtWidgets.QCheckBox("Show Ring")
-        self.ring_checkbox.setChecked(True)
-        self.ring_checkbox.stateChanged.connect(self._toggle_seg_visibility)
-        toolbar.addWidget(self.ring_checkbox)
-
-        toolbar.addSeparator()
-
-        self.opacity_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-        self.opacity_slider.setMinimum(0)
-        self.opacity_slider.setMaximum(100)
-        self.opacity_slider.setValue(20)
-        self.opacity_slider.setSingleStep(5)
-        self.opacity_slider.setPageStep(5)
-        self.opacity_slider.setTickPosition(QtWidgets.QSlider.TicksAbove)
-        self.opacity_slider.setTickInterval(10)
-        self.opacity_slider.valueChanged.connect(self._change_seg_opacity)
-        self.opacity_slider_label = QtWidgets.QLabel("Opacity of Segmentations: 20% ")
-        self.opacity_slider.valueChanged.connect(lambda value: self.opacity_slider_label.setText(f"Opacity of Segmentation: {value}% "))
-        toolbar.addWidget(self.opacity_slider_label)
-        toolbar.addWidget(self.opacity_slider)
 
         toolbar.addSeparator()
 
@@ -551,18 +512,73 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self.axial_resolution_checkbox = QtWidgets.QCheckBox("Axial ")
         self.axial_resolution_checkbox.setChecked(True)
+        self.axial_resolution_checkbox.setDisabled(True)
         self.axial_resolution_checkbox.stateChanged.connect(self._update_all)
         toolbar2.addWidget(self.axial_resolution_checkbox)
 
         self.coronal_resolution_checkbox = QtWidgets.QCheckBox("Coronal ")
         self.coronal_resolution_checkbox.setChecked(True)
+        self.coronal_resolution_checkbox.setDisabled(True)
         self.coronal_resolution_checkbox.stateChanged.connect(self._update_all)
         toolbar2.addWidget(self.coronal_resolution_checkbox)
 
         self.sagittal_resolution_checkbox = QtWidgets.QCheckBox("Sagittal ")
         self.sagittal_resolution_checkbox.setChecked(True)
+        self.sagittal_resolution_checkbox.setDisabled(True)
         self.sagittal_resolution_checkbox.stateChanged.connect(self._update_all)
         toolbar2.addWidget(self.sagittal_resolution_checkbox)
+
+        for _ in range(6):
+            toolbar2.addSeparator()
+
+        self.seg_checkbox = QtWidgets.QCheckBox("Show Segmentations")
+        self.seg_checkbox.setChecked(True)
+        self.seg_checkbox.stateChanged.connect(self._toggle_seg_visibility)
+        toolbar2.addWidget(self.seg_checkbox)
+
+        toolbar2.addSeparator()
+
+        self.brain_checkbox = QtWidgets.QCheckBox("Show Brain")
+        self.brain_checkbox.setChecked(True)
+        self.brain_checkbox.stateChanged.connect(self._toggle_seg_visibility)
+        toolbar2.addWidget(self.brain_checkbox)
+
+        toolbar2.addSeparator()
+
+        self.edema_checkbox = QtWidgets.QCheckBox("Show Edema")
+        self.edema_checkbox.setChecked(True)
+        self.edema_checkbox.stateChanged.connect(self._toggle_seg_visibility)
+        toolbar2.addWidget(self.edema_checkbox)
+
+        toolbar2.addSeparator()
+
+        self.lesion_checkbox = QtWidgets.QCheckBox("Show Abscess")
+        self.lesion_checkbox.setChecked(True)
+        self.lesion_checkbox.stateChanged.connect(self._toggle_seg_visibility)
+        toolbar2.addWidget(self.lesion_checkbox)
+
+        toolbar2.addSeparator()
+
+        self.ring_checkbox = QtWidgets.QCheckBox("Show Ring")
+        self.ring_checkbox.setChecked(True)
+        self.ring_checkbox.stateChanged.connect(self._toggle_seg_visibility)
+        toolbar2.addWidget(self.ring_checkbox)
+
+        toolbar2.addSeparator()
+
+        self.opacity_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.opacity_slider.setMinimum(0)
+        self.opacity_slider.setMaximum(100)
+        self.opacity_slider.setValue(20)
+        self.opacity_slider.setSingleStep(5)
+        self.opacity_slider.setPageStep(5)
+        self.opacity_slider.setTickPosition(QtWidgets.QSlider.TicksAbove)
+        self.opacity_slider.setTickInterval(10)
+        self.opacity_slider.valueChanged.connect(self._change_seg_opacity)
+        self.opacity_slider_label = QtWidgets.QLabel("Opacity of Segmentations: 20% ")
+        self.opacity_slider.valueChanged.connect(lambda value: self.opacity_slider_label.setText(f"Opacity of Segmentation: {value}% "))
+        toolbar2.addWidget(self.opacity_slider_label)
+        toolbar2.addWidget(self.opacity_slider)
 
         # 3rd toolbar (brush tools)  ---------------------------------------------------------------------------------------
         toolbar3 = QtWidgets.QToolBar("Brush Tools", self)
@@ -1691,31 +1707,48 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         seg, aff = load_volume(path, np.float32)
 
-        self.brainmask = np.where((seg == 1.), 1, 0)
-        self.edema_mask = np.where((seg == 2.), 1, 0)
-        self.lesion_mask = np.where((seg == 3.), 1, 0)
-        self.ring_mask = np.where((seg == 4.), 1, 0)
+        if self.load_seg_masks_checkbox.isChecked():
+            try:
+                data, _ = load_volume(os.path.join(os.path.dirname(path), "Brain_mask.nii.gz"), np.float32)
+                self.brainmask = data.astype(np.int8)
+                data, _ = load_volume(os.path.join(os.path.dirname(path), "Edema_mask.nii.gz"), np.float32)
+                self.edema_mask = data.astype(np.int8)
+                data, _ = load_volume(os.path.join(os.path.dirname(path), "Abscess_mask.nii.gz"), np.float32)
+                self.lesion_mask = data.astype(np.int8)
+                data, _ = load_volume(os.path.join(os.path.dirname(path), "Ring_mask.nii.gz"), np.float32)
+                self.ring_mask = data.astype(np.int8)
+            except Exception:
+                pass
+        else:
+            self.brainmask = np.where((seg == 1.), 1, 0).astype(np.int8)
+            self.edema_mask = np.where((seg == 2.), 1, 0).astype(np.int8)
+            self.lesion_mask = np.where((seg == 3.), 1, 0).astype(np.int8)
+            self.ring_mask = np.where((seg == 4.), 1, 0).astype(np.int8)
         
-        self.labels[1] = {
-            "name": "brain",
-            "mask": self.brainmask,
-            "color": (1., 1., 1., 1.),  # RGBA
-        }
-        self.labels[2] = {
-            "name": "edema",
-            "mask": self.edema_mask,
-            "color": (0., 0., 1., 1.),  # RGBA
-        }
-        self.labels[3] = {
-            "name": "Abscess",
-            "mask": self.lesion_mask,
-            "color": (1., 0., 0., 1.),  # RGBA
-        }
-        self.labels[4] = {
-            "name": "Ring",
-            "mask": self.ring_mask,
-            "color": (0., 1., 0., 1.),  # RGBA
-        }
+        if self.brainmask is not None:
+            self.labels[1] = {
+                "name": "brain",
+                "mask": self.brainmask,
+                "color": (1., 1., 1., 1.),  # RGBA
+            }
+        if self.edema_mask is not None:
+            self.labels[2] = {
+                "name": "edema",
+                "mask": self.edema_mask,
+                "color": (0., 0., 1., 1.),  # RGBA
+            }
+        if self.lesion_mask is not None:
+            self.labels[3] = {
+                "name": "Abscess",
+                "mask": self.lesion_mask,
+                "color": (1., 0., 0., 1.),  # RGBA
+            }
+        if self.ring_mask is not None:
+            self.labels[4] = {
+                "name": "Ring",
+                "mask": self.ring_mask,
+                "color": (0., 1., 0., 1.),  # RGBA
+            }
 
         self.label_panel.set_labels(self.labels)
 
@@ -1730,7 +1763,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         if not path:
             return
         
-        if self.brainmask is not None:
+        if self.brainmask is not None and self.save_seg_masks_checkbox.isChecked():
             nib.save(
                 nib.Nifti1Image(
                     self.brainmask,
@@ -1739,7 +1772,7 @@ class ViewerApp(QtWidgets.QMainWindow):
                 os.path.dirname(path) + "/Brain_mask.nii.gz"
             )
         
-        if self.edema_mask is not None:
+        if self.edema_mask is not None and self.save_seg_masks_checkbox.isChecked():
             nib.save(
                 nib.Nifti1Image(
                     self.edema_mask,
@@ -1748,7 +1781,7 @@ class ViewerApp(QtWidgets.QMainWindow):
             os.path.dirname(path) + "/Edema_mask.nii.gz"
         )
         
-        if self.lesion_mask is not None:
+        if self.lesion_mask is not None and self.save_seg_masks_checkbox.isChecked():
             nib.save(
                 nib.Nifti1Image(
                     self.lesion_mask,
@@ -1757,7 +1790,7 @@ class ViewerApp(QtWidgets.QMainWindow):
                 os.path.dirname(path) + "/Abscess_mask.nii.gz"
         )
 
-        if self.ring_mask is not None:
+        if self.ring_mask is not None and self.save_seg_masks_checkbox.isChecked():
             nib.save(
                 nib.Nifti1Image(
                     self.ring_mask,
