@@ -615,10 +615,20 @@ class ViewerApp(QtWidgets.QMainWindow):
         toolbar3.addWidget(self.brush_radio)
         toolbar3.addWidget(self.erase_radio)
 
+        for _ in range(4):
+            toolbar3.addSeparator()
+
+        seg_toolbar_checkbox = QtWidgets.QCheckBox("Disable Segmentation Tools")
+        seg_toolbar_checkbox.toggled.connect(self._seg_toolbar_check)
+        seg_toolbar_checkbox.setChecked(False)
+        toolbar3.addWidget(seg_toolbar_checkbox)
+
+        toolbar3.addSeparator()
+
         # 4th toolbar (Segmenting Tools) ---------------------------------------------------------------------------------------
-        toolbar4 = QtWidgets.QToolBar("Segmenting Tools", self)
+        self.toolbar4 = QtWidgets.QToolBar("Segmenting Tools", self)
         self.addToolBarBreak()
-        self.addToolBar(QtCore.Qt.TopToolBarArea, toolbar4)
+        self.addToolBar(QtCore.Qt.TopToolBarArea, self.toolbar4)
 
         self.edema_clip_scale_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.edema_clip_scale_slider.setMaximumWidth(300)
@@ -633,16 +643,16 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.edema_clip_scale_slider_label = QtWidgets.QLabel("  Edema clip scale: 6%")
         self.edema_clip_scale_slider.valueChanged.connect(
             lambda value: self.edema_clip_scale_slider_label.setText(f"  Edema clip scale: {value}%"))
-        toolbar4.addWidget(self.edema_clip_scale_slider)
-        toolbar4.addWidget(self.edema_clip_scale_slider_label)
+        self.toolbar4.addWidget(self.edema_clip_scale_slider)
+        self.toolbar4.addWidget(self.edema_clip_scale_slider_label)
 
-        toolbar4.addSeparator()
+        self.toolbar4.addSeparator()
 
         self.edema_component_size_checkbox = QtWidgets.QCheckBox("")
         self.edema_component_size_checkbox.setChecked(True)
-        toolbar4.addWidget(self.edema_component_size_checkbox)
+        self.toolbar4.addWidget(self.edema_component_size_checkbox)
 
-        toolbar4.addSeparator()
+        self.toolbar4.addSeparator()
 
         self.edema_component_size_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.edema_component_size_slider.setMaximumWidth(300)
@@ -657,17 +667,17 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.edema_component_size_slider_label = QtWidgets.QLabel("  Edema component min size: 10,000 voxels")
         self.edema_component_size_slider.valueChanged.connect(
             lambda value: self.edema_component_size_slider_label.setText(f"  Edema component min size: {value*1000:,} voxels"))
-        toolbar4.addWidget(self.edema_component_size_slider)
-        toolbar4.addWidget(self.edema_component_size_slider_label)
+        self.toolbar4.addWidget(self.edema_component_size_slider)
+        self.toolbar4.addWidget(self.edema_component_size_slider_label)
 
-        toolbar4.addSeparator()
+        self.toolbar4.addSeparator()
 
         edema_clip_btn = QtWidgets.QAction("Clip and Add Edema", self)
         edema_clip_btn.setFont(QtGui.QFont("Arial", 10, QtGui.QFont.Bold))
         edema_clip_btn.triggered.connect(self._edema_clip_and_add)
-        toolbar4.addAction(edema_clip_btn)
+        self.toolbar4.addAction(edema_clip_btn)
 
-        toolbar4.addSeparator()
+        self.toolbar4.addSeparator()
 
         self.lesion_clip_scale_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.lesion_clip_scale_slider.setMaximumWidth(300)
@@ -682,16 +692,16 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.lesion_clip_scale_slider_label = QtWidgets.QLabel("  Abscess clip scale: 6%")
         self.lesion_clip_scale_slider.valueChanged.connect(
             lambda value: self.lesion_clip_scale_slider_label.setText(f"  Abscess clip scale: {value}%"))
-        toolbar4.addWidget(self.lesion_clip_scale_slider)
-        toolbar4.addWidget(self.lesion_clip_scale_slider_label)
+        self.toolbar4.addWidget(self.lesion_clip_scale_slider)
+        self.toolbar4.addWidget(self.lesion_clip_scale_slider_label)
 
-        toolbar4.addSeparator()
+        self.toolbar4.addSeparator()
 
         self.lesion_component_size_checkbox = QtWidgets.QCheckBox("")
         self.lesion_component_size_checkbox.setChecked(True)
-        toolbar4.addWidget(self.lesion_component_size_checkbox)
+        self.toolbar4.addWidget(self.lesion_component_size_checkbox)
 
-        toolbar4.addSeparator()
+        self.toolbar4.addSeparator()
 
         self.lesion_component_size_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.lesion_component_size_slider.setMaximumWidth(300)
@@ -706,20 +716,20 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.lesion_component_size_slider_label = QtWidgets.QLabel("  Abscess component min size: 20,000 voxels")
         self.lesion_component_size_slider.valueChanged.connect(
             lambda value: self.lesion_component_size_slider_label.setText(f"  Abscess component min size: {value*1000:,} voxels"))
-        toolbar4.addWidget(self.lesion_component_size_slider)
-        toolbar4.addWidget(self.lesion_component_size_slider_label)
+        self.toolbar4.addWidget(self.lesion_component_size_slider)
+        self.toolbar4.addWidget(self.lesion_component_size_slider_label)
 
-        toolbar4.addSeparator()
+        self.toolbar4.addSeparator()
 
         lesion_clip_btn = QtWidgets.QAction("Clip and Add Abscess", self)
         lesion_clip_btn.setFont(QtGui.QFont("Arial", 10, QtGui.QFont.Bold))
         lesion_clip_btn.triggered.connect(self._lesion_clip_and_add)
-        toolbar4.addAction(lesion_clip_btn)
+        self.toolbar4.addAction(lesion_clip_btn)
 
         # 5th toolbar (Segmenting Tools) ---------------------------------------------------------------------------------------
-        toolbar5 = QtWidgets.QToolBar("Segmenting Tools", self)
+        self.toolbar5 = QtWidgets.QToolBar("Segmenting Tools", self)
         self.addToolBarBreak()
-        self.addToolBar(QtCore.Qt.TopToolBarArea, toolbar5)
+        self.addToolBar(QtCore.Qt.TopToolBarArea, self.toolbar5)
 
         self.ring_clip_scale_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.ring_clip_scale_slider.setMaximumWidth(300)
@@ -734,16 +744,16 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.ring_clip_scale_slider_label = QtWidgets.QLabel("  Ring clip scale: 6%")
         self.ring_clip_scale_slider.valueChanged.connect(
             lambda value: self.ring_clip_scale_slider_label.setText(f"  Ring clip scale: {value}%"))
-        toolbar5.addWidget(self.ring_clip_scale_slider)
-        toolbar5.addWidget(self.ring_clip_scale_slider_label)
+        self.toolbar5.addWidget(self.ring_clip_scale_slider)
+        self.toolbar5.addWidget(self.ring_clip_scale_slider_label)
 
-        toolbar5.addSeparator()
+        self.toolbar5.addSeparator()
 
         self.ring_component_size_checkbox = QtWidgets.QCheckBox("")
         self.ring_component_size_checkbox.setChecked(True)
-        toolbar5.addWidget(self.ring_component_size_checkbox)
+        self.toolbar5.addWidget(self.ring_component_size_checkbox)
 
-        toolbar5.addSeparator()
+        self.toolbar5.addSeparator()
 
         self.ring_component_size_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.ring_component_size_slider.setMaximumWidth(300)
@@ -758,15 +768,15 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.ring_component_size_slider_label = QtWidgets.QLabel("  Ring component min size: 10,000 voxels")
         self.ring_component_size_slider.valueChanged.connect(
             lambda value: self.ring_component_size_slider_label.setText(f"  Ring component min size: {value*1000:,} voxels"))
-        toolbar5.addWidget(self.ring_component_size_slider)
-        toolbar5.addWidget(self.ring_component_size_slider_label)
+        self.toolbar5.addWidget(self.ring_component_size_slider)
+        self.toolbar5.addWidget(self.ring_component_size_slider_label)
 
-        toolbar5.addSeparator()
+        self.toolbar5.addSeparator()
 
         ring_clip_btn = QtWidgets.QAction("Clip and Add Ring", self)
         ring_clip_btn.setFont(QtGui.QFont("Arial", 10, QtGui.QFont.Bold))
         ring_clip_btn.triggered.connect(self._ring_clip_and_add)
-        toolbar5.addAction(ring_clip_btn)
+        self.toolbar5.addAction(ring_clip_btn)
 
     def _init_layout(self):
         icon_path = resource_path("resources/icons/app_icon.png")
@@ -1390,6 +1400,10 @@ class ViewerApp(QtWidgets.QMainWindow):
 
 
     # --------------- Segmenting Toolbar callbacks ---------------
+    def _seg_toolbar_check(self, checked: bool):
+        self.toolbar4.setDisabled(checked)
+        self.toolbar5.setDisabled(checked)
+
     def _edema_clip_and_add(self,):
         if self.flair_volume is None or self.brainmask is None:
             return
