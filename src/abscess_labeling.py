@@ -376,9 +376,15 @@ class ViewerApp(QtWidgets.QMainWindow):
         toolbar = QtWidgets.QToolBar("MainToolbar")
         self.addToolBar(QtCore.Qt.TopToolBarArea, toolbar)
 
-        load_btn = QtWidgets.QAction("Load T1", self)
-        load_btn.triggered.connect(self._load_t1_volume)
-        toolbar.addAction(load_btn)
+        load_all_btn = QtWidgets.QAction("Load All", self)
+        load_all_btn.triggered.connect(self._load_all_volumes)
+        toolbar.addAction(load_all_btn)
+
+        toolbar.addSeparator()
+
+        load_t1_btn = QtWidgets.QAction("Load T1", self)
+        load_t1_btn.triggered.connect(self._load_t1_volume)
+        toolbar.addAction(load_t1_btn)
 
         toolbar.addSeparator()
 
@@ -1575,6 +1581,77 @@ class ViewerApp(QtWidgets.QMainWindow):
         self._update_all()
 
     # ---------------- Load volumes ----------------
+    def _load_all_volumes(self):
+        path = QtWidgets.QFileDialog.getExistingDirectory(
+            self,
+            "Select Patient Folder",
+            "",
+            QtWidgets.QFileDialog.ShowDirsOnly
+        )
+        patient_id = os.path.basename(path)
+        try:
+            patient_id = int(patient_id)
+        except:
+            return
+        
+        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_T1.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_T1.nii.gz"), np.float32)
+            self.t1_volume = data.astype(np.float32)
+            self.t1_affine = aff
+            self._load_new_volume(data, aff, modality="T1")
+            self.t1_radio.setEnabled(True)
+            self.t1_radio.setChecked(True)
+        
+        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_T2.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_T2.nii.gz"), np.float32)
+            self.t2_volume = data.astype(np.float32)
+            self.t2_affine = aff
+            self._load_new_volume(data, aff, modality="T2")
+            self.t2_radio.setEnabled(True)
+            self.t2_radio.setChecked(True)
+
+        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_FLAIR.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_FLAIR.nii.gz"), np.float32)
+            self.flair_volume = data.astype(np.float32)
+            self.flair_affine = aff
+            self._load_new_volume(data, aff, modality="FLAIR")
+            self.flair_radio.setChecked(True)
+            self.flair_radio.setEnabled(True)
+
+        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_ADC.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_ADC.nii.gz"), np.float32)
+            self.adc_volume = data.astype(np.float32)
+            self.adc_affine = aff
+            self._load_new_volume(data, aff, modality="ADC")
+            self.adc_radio.setChecked(True)
+            self.adc_radio.setEnabled(True)
+
+        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_T1C.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_T1C.nii.gz"), np.float32)
+            self.t1c_volume = data.astype(np.float32)
+            self.t1c_affine = aff
+            self._load_new_volume(data, aff, modality="T1C")
+            self.t1c_radio.setChecked(True)
+            self.t1c_radio.setEnabled(True)
+
+        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_brain_mask.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_brain_mask.nii.gz"), np.float32)
+            assert data.shape == self.volume.shape, f"Shape mismatch: {data.shape} vs {self.volume.shape}"
+            
+            self.brainmask = data.astype(np.int8)
+            
+            self.labels[1] = {
+                "name": "brain",
+                "mask": self.brainmask,
+                "color": (1., 1., 1., 1.),  # RGBA
+            }
+            self.label_panel.set_labels(self.labels)
+
+            self.segmentation_exists = True
+            self._construct_seg_rgb_volume()
+
+        self._update_all()
+
     def _load_t1_volume(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self, "Load T1 File", "", "NIfTI (*.nii *.nii.gz)"
