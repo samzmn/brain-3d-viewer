@@ -367,6 +367,8 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self.masks_voxel_count = [0, 0, 0, 0] # brain, edema, abscess, ring - for status bar display
 
+        self.patient_id = 0
+
         self._init_toolbar()
         self._init_layout()
         # self._test_init() # initialize images
@@ -857,22 +859,27 @@ class ViewerApp(QtWidgets.QMainWindow):
     
     # ---------------- Status bar update ----------------
     def _update_status(self):
+        message = ""
+        if self.patient_id != 0:
+            message += f"ID: {self.patient_id}    "
+        if self.pos is not None:
+            message += f"position (x,y,z): {self.pos[0]}, {self.pos[1]}, {self.pos[2]}    "
+        if self.shape is not None:
+            message += f"resolution: {self.shape[0] * self.upsample_factor:.0f}, {self.shape[1] * self.upsample_factor:.0f}, {self.shape[2] * self.upsample_factor:.0f}"
         if self.brainmask is not None:
             self.masks_voxel_count[0] = self.brainmask.sum()
+            message += f"    brain voxels: {self.masks_voxel_count[0]:,}"
         if self.edema_mask is not None:
             self.masks_voxel_count[1] = self.edema_mask.sum()
+            message += f"    edema voxels: {self.masks_voxel_count[1]:,}"
         if self.lesion_mask is not None:
             self.masks_voxel_count[2] = self.lesion_mask.sum()
+            message += f"    abscess voxels: {self.masks_voxel_count[2]:,}"
         if self.ring_mask is not None:
             self.masks_voxel_count[3] = self.ring_mask.sum()
-        if self.pos is not None:
-            message = f"position (x,y,z): {self.pos[0]}, {self.pos[1]}, {self.pos[2]}    "
-            message += f"resolution: {self.shape[0] * self.upsample_factor:.0f}, {self.shape[1] * self.upsample_factor:.0f}, {self.shape[2] * self.upsample_factor:.0f}"
-            message += f"    brain voxels: {self.masks_voxel_count[0]:,}"
-            message += f"    edema voxels: {self.masks_voxel_count[1]:,}"
-            message += f"    abscess voxels: {self.masks_voxel_count[2]:,}"""
             message += f"    ring voxels: {self.masks_voxel_count[3]:,}"
-            self.status.showMessage(message)
+        
+        self.status.showMessage(message)
 
     # ---------------- 2D slices ----------------
     def _make_seg_overlay(self, seg2d):
@@ -1590,52 +1597,52 @@ class ViewerApp(QtWidgets.QMainWindow):
         )
         patient_id = os.path.basename(path)
         try:
-            patient_id = int(patient_id)
+            self.patient_id = int(patient_id)
         except:
             return
         
-        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_T1.nii.gz")):
-            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_T1.nii.gz"), np.float32)
+        if os.path.exists(os.path.join(path, f"subject_{self.patient_id:03d}_T1.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{self.patient_id:03d}_T1.nii.gz"), np.float32)
             self.t1_volume = data.astype(np.float32)
             self.t1_affine = aff
             self._load_new_volume(data, aff, modality="T1")
             self.t1_radio.setEnabled(True)
             self.t1_radio.setChecked(True)
         
-        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_T2.nii.gz")):
-            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_T2.nii.gz"), np.float32)
+        if os.path.exists(os.path.join(path, f"subject_{self.patient_id:03d}_T2.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{self.patient_id:03d}_T2.nii.gz"), np.float32)
             self.t2_volume = data.astype(np.float32)
             self.t2_affine = aff
             self._load_new_volume(data, aff, modality="T2")
             self.t2_radio.setEnabled(True)
             self.t2_radio.setChecked(True)
 
-        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_FLAIR.nii.gz")):
-            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_FLAIR.nii.gz"), np.float32)
+        if os.path.exists(os.path.join(path, f"subject_{self.patient_id:03d}_FLAIR.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{self.patient_id:03d}_FLAIR.nii.gz"), np.float32)
             self.flair_volume = data.astype(np.float32)
             self.flair_affine = aff
             self._load_new_volume(data, aff, modality="FLAIR")
             self.flair_radio.setChecked(True)
             self.flair_radio.setEnabled(True)
 
-        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_ADC.nii.gz")):
-            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_ADC.nii.gz"), np.float32)
+        if os.path.exists(os.path.join(path, f"subject_{self.patient_id:03d}_ADC.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{self.patient_id:03d}_ADC.nii.gz"), np.float32)
             self.adc_volume = data.astype(np.float32)
             self.adc_affine = aff
             self._load_new_volume(data, aff, modality="ADC")
             self.adc_radio.setChecked(True)
             self.adc_radio.setEnabled(True)
 
-        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_T1C.nii.gz")):
-            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_T1C.nii.gz"), np.float32)
+        if os.path.exists(os.path.join(path, f"subject_{self.patient_id:03d}_T1C.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{self.patient_id:03d}_T1C.nii.gz"), np.float32)
             self.t1c_volume = data.astype(np.float32)
             self.t1c_affine = aff
             self._load_new_volume(data, aff, modality="T1C")
             self.t1c_radio.setChecked(True)
             self.t1c_radio.setEnabled(True)
 
-        if os.path.exists(os.path.join(path, f"subject_{patient_id:03d}_brain_mask.nii.gz")):
-            data, aff = load_volume(os.path.join(path, f"subject_{patient_id:03d}_brain_mask.nii.gz"), np.float32)
+        if os.path.exists(os.path.join(path, f"subject_{self.patient_id:03d}_brain_mask.nii.gz")):
+            data, aff = load_volume(os.path.join(path, f"subject_{self.patient_id:03d}_brain_mask.nii.gz"), np.float32)
             assert data.shape == self.volume.shape, f"Shape mismatch: {data.shape} vs {self.volume.shape}"
             
             self.brainmask = data.astype(np.int8)
@@ -1941,8 +1948,10 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.brainmask = None
         self.edema_mask = None
         self.lesion_mask = None
+        self.ring_mask = None
         self.active_label = None
         self.labels = dict()
+        self.patient_id = 0
         
         self.axial_canvas.show_empty()
         self.coronal_canvas.show_empty()
