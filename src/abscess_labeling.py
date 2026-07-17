@@ -1952,7 +1952,13 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.active_label = None
         self.labels = dict()
         self.patient_id = 0
-        
+
+        self.t1_radio.setDisabled(True)
+        self.t2_radio.setDisabled(True)
+        self.flair_radio.setDisabled(True)
+        self.adc_radio.setDisabled(True)
+        self.t1c_radio.setDisabled(True)
+                
         self.axial_canvas.show_empty()
         self.coronal_canvas.show_empty()
         self.sagittal_canvas.show_empty()
