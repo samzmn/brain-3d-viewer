@@ -5,3 +5,4 @@ PyQt5==5.15.11
 matplotlib==3.10.7
 scikit-image==0.25.2
 opencv-python-headless~=5.0.0
+pyinstaller
