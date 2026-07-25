@@ -1,244 +1,16 @@
 import sys
-from typing import Tuple
+import os
+from pathlib import Path
+from typing import Tuple, Dict, Any
 
 import numpy as np
+import nibabel as nib
 from PyQt5 import QtWidgets, QtCore, QtGui
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.figure import Figure
 from matplotlib.backend_bases import MouseEvent
-import matplotlib.patches as patches
 
-from utils import load_volume, resource_path, fast_mri_slice_upsample
+from widgets import LabelPanel, SliceCanvas
+from utils import load_volume, resource_path, fast_mri_slice_upsample, fast_seg_slice_upsample
 import enhance
-
-
-class SliceCanvas(FigureCanvas):
-    """A matplotlib canvas showing a single 2D slice with a red crosshair."""
-    def __init__(self, parent=None, title=""):
-        self.fig = Figure(figsize=(16, 16), dpi=100)
-        super().__init__(self.fig)
-        self.setParent(parent)
-        
-        self.ax = self.fig.add_axes([0,0,1,1])  # instead of add_subplot
-
-        self.fig.subplots_adjust(
-            left=0,
-            right=1,
-            bottom=0,
-            top=1
-        )
-
-        self.fig.patch.set_facecolor("#000000FC")
-        
-        self.ax.set_title(title)
-        self.title = title
-        self.shape = None
-        self.aspect = 'auto'
-        self.im = None
-        self.vline = None
-        self.hline = None
-        self.cid_press = None
-        self.cid_move = None
-        self.cid_scroll = None
-        self.pressed = False
-        self.on_drag = None # callback (xpix, ypix, event) -> None
-        self.cid_release = None
-        self.on_scroll = None # callback: (step, event)
-
-        self.is_focused = False
-        self.zoom_enabled = False # controlled by ViewerApp checkbox
-        self.zoom_scale = 1.0 # current zoom factor
-        self.prev_drag = None  # for panning
-
-        self.focus_rect = patches.Rectangle(
-            (0, 0), 1, 1,
-            linewidth=4.0,
-            edgecolor=(1, 0, 0, 0.9),
-            facecolor="none",
-            transform=self.ax.transAxes,   # important: match axes coordinates
-            zorder=1000,
-            visible=False
-        )
-        self.ax.add_patch(self.focus_rect)
-    
-    def draw_focus_border(self):
-        self.focus_rect.set_visible(self.is_focused)
-        self.draw_idle()
-
-    def show_empty(self):
-        if self.im is not None:
-            self.im.remove()
-            self.im = None
-        self.draw_idle()
-
-    def show_slice(self, slice2d, extend=None):
-        """slice2d: HxW (grayscale) or HxWx3 (RGB)"""
-        if slice2d.ndim == 3 and slice2d.shape[2] == 3:
-            slice2d = slice2d.astype(float)
-            if slice2d.max() > 1.0:
-                slice2d /= 255.0
-            cmap = None
-        else:
-            cmap = 'gray'
-
-        if self.shape is None:
-            self.shape = slice2d.shape[:2]
-
-        if self.im is None:
-            self.ax.axis('off')
-            self.im = self.ax.imshow(slice2d, cmap=cmap, aspect=self.aspect, origin='lower', interpolation='nearest', extent=extend)
-        else:
-            self.im.set_data(slice2d)
-            if cmap:
-                self.im.set_clim(np.nanmin(slice2d), np.nanmax(slice2d))
-
-        self.draw_idle()
-
-    def set_crosshair(self, x, y):
-        if self.vline is None:
-            self.vline = self.ax.axvline(
-                x,
-                color=(1.0, 0.4, 0.4),
-                alpha=0.4,
-                linestyle='--',
-                linewidth=0.6
-            )
-
-            self.hline = self.ax.axhline(
-                y,
-                color=(1.0, 0.4, 0.4),
-                alpha=0.4,
-                linestyle='--',
-                linewidth=0.6
-            )
-        else:
-            self.vline.set_xdata([x,x])
-            self.hline.set_ydata([y,y])
-        self.draw_idle()
-
-    def enable_interaction(self):
-        self.cid_press = self.mpl_connect('button_press_event', self._on_press)
-        self.cid_move = self.mpl_connect('motion_notify_event', self._on_move)
-        self.cid_release = self.mpl_connect('button_release_event', self._on_release)
-        self.cid_scroll = self.mpl_connect('scroll_event', self._on_scroll)
-
-    def disable_interaction(self):
-        if self.cid_press: self.mpl_disconnect(self.cid_press)
-        if self.cid_move: self.mpl_disconnect(self.cid_move)
-        self.pressed = False
-
-    def _on_press(self, event: MouseEvent):
-        if event.inaxes != self.ax:
-            return
-        self.pressed = True
-        app = self.parent().parent()
-        app.canvas_clicked(self)  # notify main app
-        if not self.zoom_enabled and self.on_drag:
-            self.on_drag(event.xdata, event.ydata)
-        self.prev_drag = (event.xdata, event.ydata)  # for panning
-
-    def _on_move(self, event: MouseEvent):
-        if event.inaxes != self.ax:
-            self.draw_idle()
-            return
-
-        if not self.pressed:
-            return
-        else: # Mouse Drag
-            if self.zoom_enabled:
-                self._on_pan(event)
-            else:
-                if self.on_drag:
-                    self.on_drag(event.xdata, event.ydata)
-
-    def _on_release(self, event: MouseEvent):
-        self.pressed = False
-        self.prev_drag = None
-
-    def _on_scroll(self, event: MouseEvent):
-        step = 1 if event.button == 'up' else -1
-        if self.zoom_enabled:
-            self._on_zoom(step, event)
-        else:
-            if self.on_scroll is not None:
-                self.on_scroll(step) # normal callback to viewer
-
-    def _on_pan(self, event: MouseEvent):
-        if self.prev_drag is None or event.xdata is None or event.ydata is None:
-            return
-
-        dx = event.xdata - self.prev_drag[0]
-        dy = event.ydata - self.prev_drag[1]
-
-        x0, x1 = self.ax.get_xlim()
-        y0, y1 = self.ax.get_ylim()
-
-        new_x0 = x0 - dx
-        new_x1 = x1 - dx
-        new_y0 = y0 - dy
-        new_y1 = y1 - dy
-
-        # clamp to image boundaries
-        h, w = self.shape[:2]
-        if new_x0 < 0:
-            new_x1 -= new_x0
-            new_x0 = 0
-        if new_y0 < 0:
-            new_y1 -= new_y0
-            new_y0 = 0
-        if new_x1 > w:
-            diff = new_x1 - w
-            new_x0 -= diff
-            new_x1 = w
-        if new_y1 > h:
-            diff = new_y1 - h
-            new_y0 -= diff
-            new_y1 = h
-
-        # apply
-        self.ax.set_xlim(new_x0, new_x1)
-        self.ax.set_ylim(new_y0, new_y1)
-        self.prev_drag = (event.xdata, event.ydata)
-        self.draw_idle()
-
-    def _on_zoom(self, step, event: MouseEvent):
-        if event.xdata is None or event.ydata is None:
-            return  # ignore zooming outside the image
-
-        # compute new scale
-        factor = 1.1 if step > 0 else 1/1.1
-        new_scale = np.clip(self.zoom_scale * factor, 1.0, 20.0)
-        factor = new_scale / self.zoom_scale   # true zoom ratio
-        self.zoom_scale = new_scale
-
-        cx, cy = event.xdata, event.ydata
-        x0, x1 = self.ax.get_xlim()
-        y0, y1 = self.ax.get_ylim()
-
-        # scale limits around cursor
-        new_x0 = cx - (cx - x0) / factor
-        new_x1 = cx + (x1 - cx) / factor
-        new_y0 = cy - (cy - y0) / factor
-        new_y1 = cy + (y1 - cy) / factor
-
-        h, w = self.shape[:2]
-
-        if self.zoom_scale == 1.0:
-            # fully zoomed out → reset entire image
-            self.ax.set_xlim(0, w)
-            self.ax.set_ylim(0, h)
-        else:
-            # only clamp when zooming out
-            if step < 0:  # zoom out
-                new_x0 = max(0, new_x0)
-                new_y0 = max(0, new_y0)
-                new_x1 = min(w, new_x1)
-                new_y1 = min(h, new_y1)
-
-            self.ax.set_xlim(new_x0, new_x1)
-            self.ax.set_ylim(new_y0, new_y1)
-
-        self.draw_idle()
 
 
 class ViewerApp(QtWidgets.QMainWindow):
@@ -248,91 +20,54 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.volume = None
         self.affine = None
         self.shape = None  # (X, Y, Z)
-        self.pos = None
-        self.is_rgb = None
+        self.position = None
+        self.backup_volume = None
 
-        self.t1_volume = None
-        self.t1_affine = None
-        self.t2_volume = None
-        self.t2_affine = None
-        self.flair_volume = None
-        self.flair_affine = None
-        self.adc_volume = None
-        self.adc_affine = None
-        self.current_modality = ""
         self.focused_canvas = None
+
+        self.segmentation_volume_rgb = None
+
+        self.active_label = None
+        self.labels: Dict[int, Dict[str, Any]] = dict()
+
+        self.brush_enabled = False
+        self.brush_color = (1.0, 0.0, 0.0, 0.25)  # default RGBA
+        self.brush_radius = 10
+        self.brush_mode = "paint"  # or "erase"
 
         self.upsample_enabled = True
         self._init_upsample_factor = 1
         self.upsample_factor = float(self._init_upsample_factor)
 
+        self.patient_id = 0
+        self.load_path: Path = Path("./")
+
         self._init_toolbar()
         self._init_layout()
-        self._test_init() # initialize images
+        # self._test_init() # initialize images
 
     def _init_toolbar(self):
         # ----------------------- TOP TOOL BAR -----------------------
         toolbar = QtWidgets.QToolBar("MainToolbar")
         self.addToolBar(QtCore.Qt.TopToolBarArea, toolbar)
 
-        load_btn = QtWidgets.QAction("Load T1", self)
-        load_btn.triggered.connect(self._load_t1_volume)
+        load_btn = QtWidgets.QAction("Load Modality", self)
+        load_btn.triggered.connect(self._load_Nifti_volume)
         toolbar.addAction(load_btn)
 
         toolbar.addSeparator()
 
-        load_t2_btn = QtWidgets.QAction("Load T2", self)
-        load_t2_btn.triggered.connect(self._load_t2_volume)
-        toolbar.addAction(load_t2_btn)
+        load_segmentation_btn = QtWidgets.QAction("Load Segmentations", self)
+        load_segmentation_btn.triggered.connect(self._load_segmentation)
+        load_segmentation_btn.setFont(QtGui.QFont("Arial", 9, QtGui.QFont.Bold))
+        toolbar.addAction(load_segmentation_btn)
 
         toolbar.addSeparator()
 
-        load_flair_btn = QtWidgets.QAction("Load FLAIR", self)
-        load_flair_btn.triggered.connect(self._load_flair_volume)
-        toolbar.addAction(load_flair_btn)
-
-        toolbar.addSeparator()
-
-        load_adc_btn = QtWidgets.QAction("Load ADC", self)
-        load_adc_btn.triggered.connect(self._load_adc_volume)
-        toolbar.addAction(load_adc_btn)
-
-        toolbar.addSeparator()
-
-        load_dwi_btn = QtWidgets.QAction("Load DWI", self)
-        # load_dwi_btn.triggered.connect()
-        toolbar.addAction(load_dwi_btn)
-
-        toolbar.addSeparator()
-        
-
-        self.modality_group = QtWidgets.QButtonGroup(self)
-        self.t1_radio = QtWidgets.QRadioButton("T1")
-        self.t2_radio = QtWidgets.QRadioButton("T2")
-        self.flair_radio = QtWidgets.QRadioButton("FLAIR")
-        self.adc_radio = QtWidgets.QRadioButton("ADC")
-        self.dwi_radio = QtWidgets.QRadioButton("DWI")
-        self.flair_radio.setChecked(False)
-        self.t1_radio.setDisabled(True)
-        self.t2_radio.setDisabled(True)
-        self.flair_radio.setDisabled(True)
-        self.adc_radio.setDisabled(True)
-        self.dwi_radio.setDisabled(True)
-        self.modality_group.addButton(self.t1_radio)
-        self.modality_group.addButton(self.t2_radio)
-        self.modality_group.addButton(self.flair_radio)
-        self.modality_group.addButton(self.adc_radio)
-        self.modality_group.addButton(self.dwi_radio)
-        self.t1_radio.toggled.connect(self._change_modality)
-        self.t2_radio.toggled.connect(self._change_modality)
-        self.flair_radio.toggled.connect(self._change_modality)
-        self.adc_radio.toggled.connect(self._change_modality)
-        self.dwi_radio.toggled.connect(self._change_modality)
-        toolbar.addWidget(self.t1_radio)
-        toolbar.addWidget(self.t2_radio)
-        toolbar.addWidget(self.flair_radio)
-        toolbar.addWidget(self.adc_radio)
-        toolbar.addWidget(self.dwi_radio)
+        save_seg_btn = QtWidgets.QAction("Save Segmentations", self)
+        save_seg_btn.triggered.connect(self._save_segmentation_nifti)
+        save_seg_btn.setFont(QtGui.QFont("Arial", 9, QtGui.QFont.Bold))
+        toolbar.addAction(save_seg_btn)
 
         toolbar.addSeparator()
 
@@ -347,19 +82,19 @@ class ViewerApp(QtWidgets.QMainWindow):
         reset_btn.triggered.connect(self._reset_volumes)
         toolbar.addAction(reset_btn)
 
-        # 2nd toolbar (filters and resolution) ----------------------------
+        # 2nd toolbar (filters and resolution)  ---------------------------------------------------------------------------------------
         self.addToolBarBreak()            # force new row
         toolbar2 = QtWidgets.QToolBar("SecondaryToolbar")
         self.addToolBar(QtCore.Qt.TopToolBarArea, toolbar2)
 
         self.filter_checkbox = QtWidgets.QCheckBox("Apply Filter ")
-        self.filter_checkbox.setChecked(False)
+        self.filter_checkbox.setChecked(True)
         self.filter_checkbox.stateChanged.connect(self._toggle_filter_checkbox)
         toolbar2.addWidget(self.filter_checkbox)
 
         toolbar2.addSeparator()
 
-        self.upsample_checkbox = QtWidgets.QCheckBox("Resolution: ")
+        self.upsample_checkbox = QtWidgets.QCheckBox("High Resolution: ")
         self.upsample_checkbox.setChecked(True)
         self.upsample_checkbox.stateChanged.connect(self._toggle_upsample_checkbox)
         toolbar2.addWidget(self.upsample_checkbox)
@@ -380,20 +115,61 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         toolbar2.addSeparator()
 
-        self.axial_resolution_checkbox = QtWidgets.QCheckBox("Axial ")
-        self.axial_resolution_checkbox.setChecked(True)
-        self.axial_resolution_checkbox.stateChanged.connect(self._update_all)
-        toolbar2.addWidget(self.axial_resolution_checkbox)
+        self.seg_checkbox = QtWidgets.QCheckBox("Show Segmentations")
+        self.seg_checkbox.setChecked(True)
+        self.seg_checkbox.stateChanged.connect(self._toggle_seg_visibility)
+        toolbar2.addWidget(self.seg_checkbox)
 
-        self.coronal_resolution_checkbox = QtWidgets.QCheckBox("Coronal ")
-        self.coronal_resolution_checkbox.setChecked(True)
-        self.coronal_resolution_checkbox.stateChanged.connect(self._update_all)
-        toolbar2.addWidget(self.coronal_resolution_checkbox)
+        toolbar2.addSeparator()
 
-        self.sagittal_resolution_checkbox = QtWidgets.QCheckBox("Sagittal ")
-        self.sagittal_resolution_checkbox.setChecked(True)
-        self.sagittal_resolution_checkbox.stateChanged.connect(self._update_all)
-        toolbar2.addWidget(self.sagittal_resolution_checkbox)
+        self.opacity_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.opacity_slider.setMinimum(0)
+        self.opacity_slider.setMaximum(100)
+        self.opacity_slider.setValue(20)
+        self.opacity_slider.setSingleStep(5)
+        self.opacity_slider.setPageStep(5)
+        self.opacity_slider.setTickPosition(QtWidgets.QSlider.TicksAbove)
+        self.opacity_slider.setTickInterval(10)
+        self.opacity_slider.valueChanged.connect(self._change_seg_opacity)
+        self.opacity_slider_label = QtWidgets.QLabel("Opacity of Segmentations: 20% ")
+        self.opacity_slider.valueChanged.connect(lambda value: self.opacity_slider_label.setText(f"Opacity of Segmentation: {value}% "))
+        toolbar2.addWidget(self.opacity_slider_label)
+        toolbar2.addWidget(self.opacity_slider)
+
+        # 3rd toolbar (brush tools)  ---------------------------------------------------------------------------------------
+        toolbar3 = QtWidgets.QToolBar("Brush Tools", self)
+        self.addToolBarBreak()
+        self.addToolBar(QtCore.Qt.TopToolBarArea, toolbar3)
+
+        self.brush_checkbox = QtWidgets.QCheckBox("Brush")
+        self.brush_checkbox.toggled.connect(self._toggle_brush)
+        toolbar3.addWidget(self.brush_checkbox)
+
+        toolbar3.addSeparator()
+
+        self.brush_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.brush_slider.setMaximumWidth(500)
+        self.brush_slider.setRange(1, 50)
+        self.brush_slider.setValue(self.brush_radius)
+        self.brush_slider.setTickPosition(QtWidgets.QSlider.TicksBothSides)
+        self.brush_slider.setTickInterval(1)
+        self.brush_slider.valueChanged.connect(self._set_brush_radius)
+        self.brush_slider_label = QtWidgets.QLabel(f"Size: {self.brush_radius:2d}  ")
+        self.brush_slider.valueChanged.connect(lambda value: self.brush_slider_label.setText(f"Size: {value:2d}  "))
+        toolbar3.addWidget(self.brush_slider_label)
+        toolbar3.addWidget(self.brush_slider)
+
+        toolbar3.addSeparator()
+
+        self.brush_radio = QtWidgets.QRadioButton("Paint")
+        self.erase_radio = QtWidgets.QRadioButton("Erase")
+        self.brush_radio.setChecked(True)
+
+        self.brush_radio.toggled.connect(lambda: self._set_brush_mode("paint"))
+        self.erase_radio.toggled.connect(lambda: self._set_brush_mode("erase"))
+
+        toolbar3.addWidget(self.brush_radio)
+        toolbar3.addWidget(self.erase_radio)
 
     def _init_layout(self):
         icon_path = resource_path("resources/icons/app_icon.png")
@@ -403,6 +179,12 @@ class ViewerApp(QtWidgets.QMainWindow):
         central = QtWidgets.QWidget()
         self.setCentralWidget(central)
         layout = QtWidgets.QHBoxLayout(central)
+
+        # ---------------- Left panel (labels) ----------------------
+        self.label_panel = LabelPanel()
+        self.label_panel.label_selected.connect(self._on_label_selected)
+        self.label_panel.label_updated.connect(self._on_label_updated)
+        layout.addWidget(self.label_panel)
 
         # ---------------- 2D views container ---------------------
         self.grid_layout = QtWidgets.QGridLayout()
@@ -436,10 +218,10 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.axial_canvas = SliceCanvas(self, title="axial",)
         self.coronal_canvas = SliceCanvas(self, title="coronal",)
         self.sagittal_canvas = SliceCanvas(self, title="sagittal",)
-        self.axial_canvas_2 = SliceCanvas(self, title="3D")
+        self.axial_canvas_2 = SliceCanvas(self, title="")
 
         for c in (self.axial_canvas, self.coronal_canvas, self.sagittal_canvas):
-            c.enable_interaction()
+            c.enable_interaction()  
 
         self.axial_canvas.on_drag = self._on_axial_drag
         self.coronal_canvas.on_drag = self._on_coronal_drag
@@ -463,93 +245,157 @@ class ViewerApp(QtWidgets.QMainWindow):
     
     # ---------------- Status bar update ----------------
     def _update_status(self):
-        if self.pos is not None:
-            message = f"position (x,y,z): {self.pos[0]}, {self.pos[1]}, {self.pos[2]}    "
+        message = ""
+        if self.patient_id != 0:
+            message += f"ID: {self.patient_id}    "
+        if self.position is not None:
+            message += f"position (x,y,z): {self.position[0]}, {self.position[1]}, {self.position[2]}    "
+        if self.shape is not None:
             message += f"resolution: {self.shape[0] * self.upsample_factor:.0f}, {self.shape[1] * self.upsample_factor:.0f}, {self.shape[2] * self.upsample_factor:.0f}"
-            self.status.showMessage(message)
+        
+        self.status.showMessage(message)
 
     # ---------------- 2D slices ----------------
-    def _get_normal_axial(self) -> Tuple[np.ndarray, np.ndarray]:
-        if self.axial_canvas_2.ax is not None:
-            self.axial_canvas_2.ax.set_xlim((1 / self.upsample_factor) * np.array(self.axial_canvas.ax.get_xlim(), dtype=np.float64))
-            self.axial_canvas_2.ax.set_ylim((1 / self.upsample_factor) * np.array(self.axial_canvas.ax.get_ylim(), dtype=np.float64))
-        slice2d = self.volume[:, :, self.pos[2]]
-        slice2d = np.fliplr(slice2d.T)
-        return slice2d, None
+    def _make_seg_overlay(self, seg2d):
+        """Given a seg2d RGBA slice, apply opacity and return overlay."""
+        overlay = seg2d.copy()
+        overlay[..., 3] *= (self.opacity_slider.value() / 100.0) # Alpha
+        overlay = np.transpose(overlay, (1, 0, 2))
+        overlay = np.fliplr(overlay)
+        return overlay
 
-    def _get_axial(self) -> Tuple[np.ndarray, np.ndarray]:
-        slice2d = self.volume[:, :, self.pos[2], :] if self.is_rgb else self.volume[:, :, self.pos[2]]
+    def _get_axial(self) -> np.ndarray:
+        slice2d = self.volume[:, :, self.position[2]]
         slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
 
-        if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
+        if self.upsample_enabled:
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        return slice2d, None
+        return slice2d
 
-    def _get_coronal(self) -> Tuple[np.ndarray, np.ndarray]:
-        slice2d = self.volume[:, self.pos[1], :, :] if self.is_rgb else self.volume[:, self.pos[1], :]
-        slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
-        
-        if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
-            slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
-
-        return slice2d, None
-
-    def _get_sagittal(self) -> Tuple[np.ndarray, np.ndarray]:
-        slice2d = self.volume[self.pos[0], :, :, :] if self.is_rgb else self.volume[self.pos[0], :, :]
+    def _get_coronal(self) -> np.ndarray:
+        slice2d = self.volume[:, self.position[1], :]
         slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
         
-        if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
+        if self.upsample_enabled:
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        return slice2d, None
+        return slice2d
 
+    def _get_sagittal(self) -> np.ndarray:
+        slice2d = self.volume[self.position[0], :, :]
+        slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
+        
+        if self.upsample_enabled:
+            slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
+
+        return slice2d
+
+    def _get_axial_segmentation(self) -> np.ndarray:
+        if self.segmentation_volume_rgb is not None and self.seg_checkbox.isChecked():
+            seg_slice2d = self._make_seg_overlay(self.segmentation_volume_rgb[:, :, self.position[2]])
+            if self.upsample_enabled:
+                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
+        else:
+            seg_slice2d = None
+        return seg_slice2d
+
+    def _get_coronal_segmentation(self) -> np.ndarray:
+        if self.segmentation_volume_rgb is not None and self.seg_checkbox.isChecked():
+            seg_slice2d = self._make_seg_overlay(self.segmentation_volume_rgb[:, self.position[1], :])
+            if self.upsample_enabled:
+                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
+        else:
+            seg_slice2d = None
+        return seg_slice2d
+    
+    def _get_sagittal_segmentation(self) -> np.ndarray:
+        if self.segmentation_volume_rgb is not None and self.seg_checkbox.isChecked():
+            seg_slice2d = self._make_seg_overlay(self.segmentation_volume_rgb[self.position[0], :, :])
+            if self.upsample_enabled:
+                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
+        else:
+            seg_slice2d = None
+        return seg_slice2d
+    
     def _voxel_to_display(self, v):
         return (v + 0.5) * self._init_upsample_factor
     
-    # ---------------- Update Everything -----------------------
-    def _update_all(self):
-        # update 2D images
-        self.axial_canvas.show_slice(*self._get_axial())
-        self.coronal_canvas.show_slice(*self._get_coronal())
-        self.sagittal_canvas.show_slice(*self._get_sagittal())
-        # self.axial_canvas_2.show_slice(*self._get_normal_axial())
-        
-        # update crosshairs: compute pixel coords for each canvas
+    # ---------------- construction of segmentation rgb volume -------------------------
+    def _construct_seg_rgb_volume(self,):
+        h, w, d = self.volume.shape
+        self.segmentation_volume_rgb = np.zeros((h, w, d, 4), dtype=np.float32)
+        for idx, label in self.labels.items():
+            mask = (label["mask"] == 1)
+            self.segmentation_volume_rgb[mask, :] = label["color"]
+
+    def _construct_seg_labels(self,) -> np.ndarray:
+        h, w, d = self.volume.shape
+        seg_labels = np.zeros((h, w, d), dtype=np.uint8)
+        for idx, label in self.labels.items():
+            seg_labels[label["mask"] == 1] = idx
+
+        return seg_labels
+
+    # ---------------- Update Canvases -----------------------
+    def _update_2d_slices(self):
+        self.axial_canvas.show_slice(self._get_axial())
+        self.coronal_canvas.show_slice(self._get_coronal())
+        self.sagittal_canvas.show_slice(self._get_sagittal())
+
+    def _update_2d_segmentations(self):
+        self.axial_canvas.show_segmentations(self._get_axial_segmentation())
+        self.coronal_canvas.show_segmentations(self._get_coronal_segmentation())
+        self.sagittal_canvas.show_segmentations(self._get_sagittal_segmentation())
+
+    def _update_crosshairs(self):
         self.axial_canvas.set_crosshair(
-            self._voxel_to_display(self.shape[0] - 1 - self.pos[0]),
-            self._voxel_to_display(self.pos[1])
+            self._voxel_to_display(self.shape[0] - 1 - self.position[0]),
+            self._voxel_to_display(self.position[1])
         )
 
         self.coronal_canvas.set_crosshair(
-            self._voxel_to_display(self.shape[0] - 1 - self.pos[0]),
-            self._voxel_to_display(self.pos[2])
+            self._voxel_to_display(self.shape[0] - 1 - self.position[0]),
+            self._voxel_to_display(self.position[2])
         )
 
         self.sagittal_canvas.set_crosshair(
-            self._voxel_to_display(self.shape[1] - 1 - self.pos[1]),
-            self._voxel_to_display(self.pos[2])
+            self._voxel_to_display(self.shape[1] - 1 - self.position[1]),
+            self._voxel_to_display(self.position[2])
         )
 
-        # update 3D marker
-        self._update_status()
-
-        # sync sliders with pos[]
+    def _update_canvas_sliders(self):
         self.axial_slider.blockSignals(True)
         self.coronal_slider.blockSignals(True)
         self.sagittal_slider.blockSignals(True)
 
-        self.axial_slider.setValue(self.pos[2])
-        self.coronal_slider.setValue(self.pos[1])
-        self.sagittal_slider.setValue(self.pos[0])
+        self.axial_slider.setValue(self.position[2])
+        self.coronal_slider.setValue(self.position[1])
+        self.sagittal_slider.setValue(self.position[0])
 
         self.axial_slider.blockSignals(False)
         self.coronal_slider.blockSignals(False)
         self.sagittal_slider.blockSignals(False)
 
-        self.axial_label.setText(str(self.pos[2] + 1))
-        self.coronal_label.setText(str(self.pos[1] + 1))
-        self.sagittal_label.setText(str(self.pos[0] + 1))
+        self.axial_label.setText(f"{self.position[2] + 1}/{self.shape[2]}")
+        self.coronal_label.setText(f"{self.position[1] + 1}/{self.shape[1]}")
+        self.sagittal_label.setText(f"{self.position[0] + 1}/{self.shape[0]}")
+
+    def _update_all(self):
+        # update 2D images
+        self._update_2d_slices()
+        
+        # update 2D segmentations
+        self._update_2d_segmentations()
+        
+        # update crosshairs: compute pixel coords for each canvas
+        self._update_crosshairs()        
+
+        # update 3D marker
+        self._update_status()
+
+        # sync sliders with pos[]
+        self._update_canvas_sliders()
 
     # ---------------- Canvas click handling ----------------
     def canvas_clicked(self, canvas):
@@ -559,56 +405,56 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.focused_canvas = canvas
 
     def _display_to_voxel(self, xpix: float, ypix: float) -> Tuple[int, int]:
-        x = int((xpix - 0.5) / self._init_upsample_factor)
-        y = int((ypix - 0.5) / self._init_upsample_factor)
+        x = round((xpix) / self._init_upsample_factor)
+        y = round((ypix) / self._init_upsample_factor)
         return x, y
     
     # ---------------- Drag callbacks ----------------
     def _on_axial_drag(self, xpix: float, ypix: float):
         x, y = self._display_to_voxel(xpix, ypix)
-        self.pos[0] = np.clip(self.shape[0] - 1 - x, 0, self.shape[0] - 1)
-        self.pos[1] = np.clip(y, 0, self.shape[1] - 1)
+        self.position[0] = np.clip(self.shape[0] - 1 - x, 0, self.shape[0] - 1)
+        self.position[1] = np.clip(y, 0, self.shape[1] - 1)
         self._update_all()
 
     def _on_coronal_drag(self, xpix: float, ypix: float):
         x, y = self._display_to_voxel(xpix, ypix)
-        self.pos[0] = np.clip(self.shape[0] - 1 - x, 0, self.shape[0] - 1)
-        self.pos[2] = np.clip(y, 0, self.shape[2] - 1)
+        self.position[0] = np.clip(self.shape[0] - 1 - x, 0, self.shape[0] - 1)
+        self.position[2] = np.clip(y, 0, self.shape[2] - 1)
         self._update_all()
 
     def _on_sagittal_drag(self, xpix: float, ypix: float):
         x, y = self._display_to_voxel(xpix, ypix)
-        self.pos[1] = np.clip(self.shape[1] - 1 - x, 0, self.shape[1] - 1)
-        self.pos[2] = np.clip(y, 0, self.shape[2] - 1)
+        self.position[1] = np.clip(self.shape[1] - 1 - x, 0, self.shape[1] - 1)
+        self.position[2] = np.clip(y, 0, self.shape[2] - 1)
         self._update_all()
 
     # ---------------- Scroll callbacks ----------------
     def _on_axial_scroll(self, step):
         # axial = Z axis slice
-        self.pos[2] = np.clip(self.pos[2] + step, 0, self.shape[2]-1)
+        self.position[2] = np.clip(self.position[2] + step, 0, self.shape[2]-1)
         self._update_all()
 
     def _on_coronal_scroll(self, step):
         # coronal = Y axis slice
-        self.pos[1] = np.clip(self.pos[1] + step, 0, self.shape[1]-1)
+        self.position[1] = np.clip(self.position[1] + step, 0, self.shape[1]-1)
         self._update_all()
 
     def _on_sagittal_scroll(self, step):
         # sagittal = X axis slice
-        self.pos[0] = np.clip(self.pos[0] + step, 0, self.shape[0]-1)
+        self.position[0] = np.clip(self.position[0] + step, 0, self.shape[0]-1)
         self._update_all()
 
     # ---------------- Slider callbacks ----------------
     def _slider_axial(self, value):
-        self.pos[2] = value
+        self.position[2] = value
         self._update_all()
 
     def _slider_coronal(self, value):
-        self.pos[1] = value
+        self.position[1] = value
         self._update_all()
 
     def _slider_sagittal(self, value):
-        self.pos[0] = value
+        self.position[0] = value
         self._update_all()
 
     # ---------------- Canvases visibility ----------------
@@ -624,7 +470,7 @@ class ViewerApp(QtWidgets.QMainWindow):
                     self._clear_layout(sublayout)
 
     def _rebuild_grid_layout(self):
-        grid = self.grid_layout  # store this during __init__
+        grid = self.grid_layout
 
         # 1) Remove everything
         self._clear_layout(grid)
@@ -718,6 +564,25 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.maximized_view = view
         self._maximize_view(view)
 
+    # --------------- Left Label Panel callbacks -------------------
+    def _on_label_selected(self, label_idx):
+        self.active_label = label_idx
+
+        # Set brush color to match the active label (with some transparency)
+        r, g, b, a = self.labels[label_idx]["color"]
+        active_label_color = (r, g, b, 0.25)
+
+        for canvas in (self.axial_canvas, self.coronal_canvas, self.sagittal_canvas):
+            canvas.set_brush_color(active_label_color)
+
+    def _on_label_updated(self, label_idx, name, color):
+        self.labels[label_idx]["name"] = name
+        self.labels[label_idx]["color"] = color
+        self.label_panel.set_labels(self.labels)
+
+        self._construct_seg_rgb_volume()
+        self._update_2d_segmentations()
+
     # ---------------- Key press handling ----------------
     def eventFilter(self, obj, event):
         # ---------------- Key press ----------------
@@ -729,6 +594,30 @@ class ViewerApp(QtWidgets.QMainWindow):
             else:
                 self._toggle_zoom_mode(False)
 
+            # SHIFT → brush mode (momentary)
+            if modifiers & QtCore.Qt.ShiftModifier:
+                self._toggle_brush_mode(True)
+            else:
+                self._toggle_brush_mode(False)
+
+            key = event.key()
+            
+            keymap = {
+                QtCore.Qt.Key_Up: "up",
+                QtCore.Qt.Key_Down: "down",
+                QtCore.Qt.Key_Left: "left",
+                QtCore.Qt.Key_Right: "right",
+                QtCore.Qt.Key_Plus: "+",
+                QtCore.Qt.Key_Equal: "+",
+                QtCore.Qt.Key_Minus: "-",
+                QtCore.Qt.Key_Comma: "rotate_ccw",
+                QtCore.Qt.Key_Period: "rotate_cw",
+            }
+
+            if key in keymap:
+                self._on_key_press(key = keymap[key])
+                return True  # prevent any widget from getting this key
+
         # ---------------- Key release ----------------
         elif event.type() == QtCore.QEvent.KeyRelease:
 
@@ -738,71 +627,149 @@ class ViewerApp(QtWidgets.QMainWindow):
             if not (modifiers & QtCore.Qt.ControlModifier):
                 self._toggle_zoom_mode(False)
 
+            # SHIFT released → disable brush
+            if not (modifiers & QtCore.Qt.ShiftModifier):
+                self._toggle_brush_mode(False)
+
         return super().eventFilter(obj, event)
     
     def focusOutEvent(self, event):
         self._toggle_brush_mode(False)
         self._toggle_zoom_mode(False)
         super().focusOutEvent(event)
+
+    def _on_key_press(self, key):
+        if self.active_label is None:
+            return
+        if key == "+":
+            self._resize_label_3d("+")
+        elif key == "-":
+            self._resize_label_3d("-")
+        if self.focused_canvas is None:
+            return
+        if key in ["up", "down", "left", "right"]:
+            self._move_label_3d(key)
+        elif key == "rotate_cw":
+            self._rotate_label_3d(angle_deg=-5)
+        elif key == "rotate_ccw":
+            self._rotate_label_3d(angle_deg=+5)
         
+    # ---------------- Label manipulation in 3D ----------------
+    def _move_label_3d(self, arrow_key):
+        pass
+
+    def _resize_label_3d(self, sign):
+        """
+        sign = '+' expand based on probability threshold (preferred)
+        sign = '-' shrink based on probability threshold (preferred)
+        OR fallback morphological dilation/erosion.
+        """
+        pass
+
+    def _rotate_label_3d(self, angle_deg=5):
+        pass
+
+    # ---------------- Brush Toolbar callbacks ---------------
+    def _toggle_brush_mode(self, enabled):
+        self.brush_enabled = enabled
+        self.brush_checkbox.setChecked(enabled)
+
+    def _toggle_brush(self, checked):
+        self.brush_enabled = checked
+
+    def _set_brush_radius(self, value):
+        self.brush_radius = value
+
+    def _set_brush_mode(self, mode):
+        self.brush_mode = mode
+
+    def get_brush_radius(self):
+        return (self.brush_radius - 0.5) * self._init_upsample_factor
+    
+    def apply_brush(self, canvas: SliceCanvas, event: MouseEvent):
+        if event.xdata is None or event.ydata is None:
+            return
+        if self.active_label is None:
+            return
+        
+        cx, cy = self._display_to_voxel(event.xdata, event.ydata)
+        cx += 1 # because of a half-pixel coordinate mismatch between matplotlib and the data
+
+        self._paint_circle(canvas, cx, cy)
+        self._construct_seg_rgb_volume()
+        self._update_2d_segmentations()
+        self._update_status()
+
+    def _paint_circle(self, canvas, cx, cy):
+        rr = self.brush_radius - 1
+        yy, xx = np.ogrid[-rr:rr+1, -rr:rr+1]
+        mask = xx**2 + yy**2 <= rr**2
+
+        for dy in range(-rr, rr+1):
+            for dx in range(-rr, rr+1):
+                if not mask[dy+rr, dx+rr]:
+                    continue
+
+                x2 = cx + dx
+                y2 = cy + dy
+
+                if canvas is self.axial_canvas:
+                    i = self.shape[0] - x2
+                    j = y2
+                    k = self.position[2]
+
+                elif canvas is self.coronal_canvas:
+                    i = self.shape[0] - x2
+                    j = self.position[1]
+                    k = y2
+
+                elif canvas is self.sagittal_canvas:
+                    i = self.position[0]
+                    j = self.shape[1] - x2
+                    k = y2
+
+                else:
+                    continue
+
+                if not self._in_bounds(i, j, k):
+                    continue
+
+                self._write_seg_voxel(i, j, k)
+
+    def _in_bounds(self, i, j, k):
+        return (
+            0 <= i < self.shape[0] and
+            0 <= j < self.shape[1] and
+            0 <= k < self.shape[2]
+        )
+
+    def _write_seg_voxel(self, i, j, k):
+        value = 1 if self.brush_mode == "paint" else 0
+        self.labels[self.active_label]["mask"][i, j, k] = value
+
     # ---------- Selecting Main Volume showed -----------------
     def _change_modality(self):
-        if self.t1_radio.isChecked():
-            if self.t1_volume is not None:
-                self.current_modality = "T1"
-                if self.filter_checkbox.isChecked():
-                    self.volume = self._apply_volume_normalization(self.t1_volume, self.brainmask, pmin=1, pmax=99)
-                else:
-                    self.volume = self.t1_volume
-                self.affine = self.t1_affine
-        elif self.t2_radio.isChecked():
-            if self.t2_volume is not None:
-                self.current_modality = "T2"
-                if self.filter_checkbox.isChecked():
-                    self.volume = self._apply_volume_normalization(self.t2_volume, self.brainmask, pmin=1, pmax=99)
-                else:
-                    self.volume = self.t2_volume
-                self.affine = self.t2_affine
-        elif self.flair_radio.isChecked():
-            if self.flair_radio is not None:
-                self.current_modality = "FLAIR"
-                if self.filter_checkbox.isChecked():
-                    self.volume = self._apply_volume_normalization(self.flair_volume, self.brainmask, pmin=1, pmax=99)
-                else:
-                    self.volume = self.flair_volume
-                self.affine = self.flair_affine
-        else:
-            if self.adc_volume is not None:
-                self.current_modality = "ADC"
-                if self.filter_checkbox.isChecked():
-                    self.volume = self._apply_volume_normalization(self.adc_volume, self.brainmask, pmin=1, pmax=99)
-                else:
-                    self.volume = self.adc_volume
-                self.affine = self.adc_affine
-
+        #TODO
         self._update_all()
 
     def _toggle_filter_checkbox(self, state):
         enabled = (state == QtCore.Qt.Checked)
         if enabled:
-            if self.current_modality == "FLAIR":
-                self.volume = self._apply_volume_normalization(self.flair_volume, self.brainmask, pmin=1, pmax=99)
+            print("enabled")
+            self.volume = self._apply_volume_normalization(self.backup_volume, pmin=0.5, pmax=99.5)
         else:
-            if self.current_modality == "FLAIR":
-                self.volume = self.flair_volume
+            self.volume = self.backup_volume.copy()
+
         self._update_all()
 
     def _apply_volume_normalization(self, volume: np.ndarray, brainmask: np.ndarray = None, pmin=1, pmax=99) -> np.ndarray:
         volume = volume.copy()
+        
         if brainmask is None:
-            brainmask = np.ones_like(volume, dtype=bool)
+            brainmask = volume > 0
+            
         lo, hi = enhance.compute_volume_normalization(volume, brainmask, pmin, pmax)
-        clipped = enhance.apply_volume_normalization(volume, lo, hi)
-        mean = clipped.mean()
-        std = clipped.std()
-
-        # normalized = np.zeros_like(volume, dtype=np.float32)
-        volume[brainmask == 1] = (volume[brainmask == 1] - mean) / std
+        volume = enhance.apply_volume_normalization(volume, lo, hi)
 
         return volume
 
@@ -827,67 +794,22 @@ class ViewerApp(QtWidgets.QMainWindow):
         self._update_all()
 
     # ---------------- Load volumes ----------------
-    def _load_t1_volume(self):
+    def _load_Nifti_volume(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Load NIfTI File", "", "NIfTI (*.nii *.nii.gz)"
+            self, "Load Nifti File", "", "NIfTI (*.nii *.nii.gz)"
         )
         if not path:
             return
 
-        data, aff = load_volume(path, np.float32)
-        self.t1_volume = data.astype(np.float32)
-        self.t1_affine = aff
-        self._load_new_volume(data, aff, modality="T1")
-        self.t1_radio.setChecked(True)
-        self.t1_radio.setEnabled(True)
-        
-        self._update_all()
-
-    def _load_t2_volume(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Load NIfTI File", "", "NIfTI (*.nii *.nii.gz)"
-        )
-        if not path:
-            return
-
-        data, aff = load_volume(path, np.float32)
-        self.t2_volume = data.astype(np.float32)
-        self.t2_affine = aff
-        self._load_new_volume(data, aff, modality="T2")
-        self.t2_radio.setChecked(True)
-        self.t2_radio.setEnabled(True)
-        
-        self._update_all()
-
-    def _load_flair_volume(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Load NIfTI File", "", "NIfTI (*.nii *.nii.gz)"
-        )
-        if not path:
-            return
-
-        data, aff = load_volume(path, np.float32)
-        self.flair_volume = data.astype(np.float32)
-        self.flair_affine = aff
-        self._load_new_volume(data, aff, modality="FLAIR")
-        self.flair_radio.setChecked(True)
-        self.flair_radio.setEnabled(True)
-        
-        self._update_all()
-
-    def _load_adc_volume(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Load NIfTI File", "", "NIfTI (*.nii *.nii.gz)"
-        )
-        if not path:
-            return
+        self.load_path = Path(path).parent
+        patient_id = os.path.basename(path)
+        try:
+            self.patient_id = int(patient_id)
+        except:
+            patient_id = 0
         
         data, aff = load_volume(path, np.float32)
-        self.adc_volume = data.astype(np.float32)
-        self.adc_affine = aff
-        self._load_new_volume(data, aff, modality="ADC")
-        self.adc_radio.setChecked(True)
-        self.adc_radio.setEnabled(True)
+        self._load_new_volume(data, aff, modality="")
         
         self._update_all()
         
@@ -895,16 +817,16 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.current_modality = modality
         data = data.copy()
         aff = aff.copy()
+        self.backup_volume = data.copy()
         if self.filter_checkbox.isChecked():
-            self.volume = self._apply_volume_normalization(data, self.brainmask, pmin=1, pmax=99)
+            self.volume = self._apply_volume_normalization(data, pmin=1, pmax=99)
         else:
             self.volume = data
         self.affine = aff
 
         self.shape = self.volume.shape[:3]
-        self.pos = [s // 2 for s in self.shape]  # initial crosshair at center
-        self.is_rgb = (self.volume.ndim == 4 and self.volume.shape[-1] == 3)
-
+        self.position = [s // 2 for s in self.shape]  # initial crosshair at center
+        
         sx = np.linalg.norm(self.affine[:3,0])   # spacing along i axis (rows of data)
         sy = np.linalg.norm(self.affine[:3,1])   # spacing along j axis (cols of data)
         sz = np.linalg.norm(self.affine[:3,2])   # spacing along k axis (slice thickness)
@@ -917,15 +839,63 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.axial_slider.setRange(0, self.shape[2] - 1)
         self.coronal_slider.setRange(0, self.shape[1] - 1)
         self.sagittal_slider.setRange(0, self.shape[0] - 1)
-        self.axial_slider.setValue(self.pos[2])
-        self.coronal_slider.setValue(self.pos[1])
-        self.sagittal_slider.setValue(self.pos[0])
-        self.axial_label.setText(str(self.pos[2] + 1))
-        self.coronal_label.setText(str(self.pos[1] + 1))
-        self.sagittal_label.setText(str(self.pos[0] + 1))
+        self.axial_slider.setValue(self.position[2])
+        self.coronal_slider.setValue(self.position[1])
+        self.sagittal_slider.setValue(self.position[0])
+        self.axial_label.setText(f"{self.position[2] + 1}/{self.shape[2]}")
+        self.coronal_label.setText(f"{self.position[1] + 1}/{self.shape[1]}")
+        self.sagittal_label.setText(f"{self.position[0] + 1}/{self.shape[0]}")
 
         self.upsample_factor = float(self._init_upsample_factor)
         self.upsample_slider.setValue(self._init_upsample_factor)
+
+    def _load_segmentation(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Load Segmentations File", "", "NIfTI (*.nii *.nii.gz)"
+        )
+        if not path:
+            return
+        
+        self.load_path = Path(path).parent
+
+        seg, aff = load_volume(path, np.float32)
+        seg = seg.astype(np.int8)
+
+        rng = np.random.default_rng(0)
+        for mask_channel in np.unique(seg):
+            if mask_channel == 0:
+                continue
+            color = np.array(tuple(rng.random(3)) + (1.0,), dtype=np.float32) # RGBA
+            self.labels[mask_channel] = {
+                "name": "",
+                "mask": np.where(seg == mask_channel, 1, 0),
+                "color": color,
+            }
+
+        self.label_panel.set_labels(self.labels)
+
+        self._construct_seg_rgb_volume()
+        self._update_all()
+
+    def _save_segmentation_nifti(self):
+        path, x = QtWidgets.QFileDialog.getSaveFileName(self, "Save Segmentations", str(self.load_path / "Segmentations"), "NIfTI (*.nii.gz *.nii)")
+        if not path:
+            return
+
+        nib.save(
+            nib.Nifti1Image(
+                self._construct_seg_labels(),
+                affine=self.affine
+            ), 
+            path
+        )
+
+    def _toggle_seg_visibility(self, state):
+        self._construct_seg_rgb_volume()
+        self._update_all()
+
+    def _change_seg_opacity(self, value):
+        self._update_all()
 
     def _toggle_zoom_mode(self, is_enabled: bool):
         if is_enabled:
@@ -943,32 +913,47 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.volume = None
         self.affine = None
         self.shape = None
-        self.pos = None
+        self.position = None
+        self.backup_volume = None
 
+        self.current_modality = ""
         self.focused_canvas = None
-        
+
+        self.segmentation_volume_rgb = None
+
+        self.active_label = None
+        self.labels = dict()
+        self.label_panel.set_labels(self.labels)
+
+        self.patient_id = 0
+
         self.axial_canvas.show_empty()
         self.coronal_canvas.show_empty()
         self.sagittal_canvas.show_empty()
         self.upsample_factor = float(self._init_upsample_factor)
 
     def _test_init(self):
-        data, aff = load_volume("./test_nifti_files/abscess/FLAIR.nii.gz", np.float32)
-        self.flair_volume = data.astype(np.float32)
-        self.flair_affine = aff
-        self._load_new_volume(data, aff, modality="FLAIR")
-        self.flair_radio.setChecked(True)
-        self.flair_radio.setEnabled(True)
+        data, aff = load_volume("./test_nifti_files/abscess/54/subject_054_FLAIR.nii.gz", np.float32)
         self.current_modality = "FLAIR"
-        self._update_all()
+        self._load_new_volume(data, aff, modality="FLAIR")
 
-        data, aff = load_volume("./test_nifti_files/abscess/ADC_registered_to_FLAIR.nii.gz", np.float32)
-        self.adc_volume = data.astype(np.float32)
-        self.adc_affine = aff
-        self._load_new_volume(data, aff, modality="ADC")
-        self.adc_radio.setChecked(True)
-        self.adc_radio.setEnabled(True)
-        self.current_modality = "ADC"
+        seg, aff = load_volume("./test_nifti_files/abscess/54/subject_054_brain_mask.nii.gz", np.float32)
+        seg = seg.astype(np.int8)
+        
+        rng = np.random.default_rng(0)
+        for mask_channel in np.unique(seg):
+            if mask_channel == 0:
+                continue
+            color = np.array(tuple(rng.random(3)) + (1.0,), dtype=np.float32) # RGBA
+            self.labels[mask_channel] = {
+                "name": "",
+                "mask": np.where(seg == mask_channel, 1, 0),
+                "color": color,
+            }
+
+        self.label_panel.set_labels(self.labels)
+
+        self._construct_seg_rgb_volume()
         self._update_all()
 
 
