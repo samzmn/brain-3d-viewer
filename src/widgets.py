@@ -16,9 +16,11 @@ import enhance
 # ------------------------------------------------------------
 class LabelPanel(QtWidgets.QWidget):
     label_selected = QtCore.pyqtSignal(int)
+    label_updated = QtCore.pyqtSignal(int, str, tuple)  # index, name, color
 
     def __init__(self, parent=None):
         super().__init__(parent)
+
         layout = QtWidgets.QVBoxLayout(self)
         layout.setAlignment(QtCore.Qt.AlignTop)
 
@@ -27,28 +29,91 @@ class LabelPanel(QtWidgets.QWidget):
 
         self.current_label_display = QtWidgets.QLabel("Selected Label: None")
 
+        self.edit_name_btn = QtWidgets.QPushButton("Rename")
+        self.edit_color_btn = QtWidgets.QPushButton("Change Color")
+
+        self.edit_name_btn.clicked.connect(self.rename_label)
+        self.edit_color_btn.clicked.connect(self.change_color)
+
         layout.addWidget(QtWidgets.QLabel("Labels:"))
         layout.addWidget(self.label_list)
         layout.addWidget(self.current_label_display)
-        
+        layout.addWidget(self.edit_name_btn)
+        layout.addWidget(self.edit_color_btn)
+
         self.setMaximumWidth(220)
+
+        self.segmentations = {}
+        self.current_label = None
 
     def set_labels(self, segmentations: Dict):
         self.label_list.clear()
+
         for index, seg in segmentations.items():
-            label_name = seg["name"]
-            item = QtWidgets.QListWidgetItem(f"{index} . {label_name}")
-            pix = QtGui.QPixmap(20,20)
-            pix.fill(QtGui.QColor(*(int(c*255) for c in seg["color"])))
+            self.segmentations[index] = {
+                "name": seg["name"],
+                "color": seg["color"],
+            }
+
+            item = QtWidgets.QListWidgetItem(f"{index}. {seg['name']}")
+
+            pix = QtGui.QPixmap(20, 20)
+            pix.fill(QtGui.QColor(*(int(c * 255) for c in seg["color"])))
             item.setIcon(QtGui.QIcon(pix))
+
             item.setData(QtCore.Qt.UserRole, index)
             self.label_list.addItem(item)
 
     def on_item_clicked(self, item):
-        label_idx = item.data(QtCore.Qt.UserRole)
-        self.current_label_display.setText(f"Selected Label: {label_idx}")
-        self.label_selected.emit(label_idx)
+        self.current_label = item.data(QtCore.Qt.UserRole)
+        self.current_label_display.setText(
+            f"Selected Label: {self.current_label}"
+        )
+        self.label_selected.emit(self.current_label)
 
+    def rename_label(self):
+        if self.current_label is None:
+            return
+
+        seg = self.segmentations[self.current_label]
+
+        new_name, ok = QtWidgets.QInputDialog.getText(
+            self,
+            "Rename Label",
+            "New name:",
+            text=seg["name"]
+        )
+
+        if ok and new_name:
+            seg["name"] = new_name
+            self.label_updated.emit(
+                self.current_label,
+                seg["name"],
+                tuple(seg["color"])
+            )
+
+    def change_color(self):
+        if self.current_label is None:
+            return
+
+        seg = self.segmentations[self.current_label]
+
+        initial = QtGui.QColor(*(int(c * 255) for c in seg["color"]))
+        color = QtWidgets.QColorDialog.getColor(initial, self)
+
+        if color.isValid():
+            seg["color"] = (
+                color.red() / 255,
+                color.green() / 255,
+                color.blue() / 255,
+                1.,
+            )
+
+            self.label_updated.emit(
+                self.current_label,
+                seg["name"],
+                tuple(seg["color"])
+            )
 
 class SliceCanvas(FigureCanvas):
     """A matplotlib canvas showing a single 2D slice with a red crosshair."""
@@ -130,7 +195,7 @@ class SliceCanvas(FigureCanvas):
 
         if self.im is None:
             self.ax.axis('off')
-            self.im = self.ax.imshow(slice2d, cmap='gray', aspect=self.aspect, origin='lower', interpolation='nearest')
+            self.im = self.ax.imshow(slice2d, cmap='gray', aspect=self.aspect, origin='lower', interpolation='bilinear')
         else:
             self.im.set_data(slice2d)
             self.im.set_clim(np.nanmin(slice2d), np.nanmax(slice2d))
