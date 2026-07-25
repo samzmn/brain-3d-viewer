@@ -73,6 +73,7 @@ class SliceCanvas(FigureCanvas):
         self.shape = None
         self.aspect = 'auto'
         self.im = None
+        self.seg = None
         self.vline = None
         self.hline = None
         self.cid_press = None
@@ -98,6 +99,17 @@ class SliceCanvas(FigureCanvas):
             visible=False
         )
         self.ax.add_patch(self.focus_rect)
+
+        self.brush_cursor = patches.Circle(
+            (0, 0),
+            radius=5,
+            facecolor=(1, 0, 0, 0.25),
+            edgecolor=(1, 0, 0, 0.6),
+            linewidth=1.5,
+            visible=False,
+            zorder=999
+        )
+        self.ax.add_patch(self.brush_cursor)
     
     def draw_focus_border(self):
         self.focus_rect.set_visible(self.is_focused)
@@ -107,28 +119,32 @@ class SliceCanvas(FigureCanvas):
         if self.im is not None:
             self.im.remove()
             self.im = None
+        if self.seg is not None:
+            self.seg.remove()
+            self.seg = None
         self.draw_idle()
 
-    def show_slice(self, slice2d, extend=None):
-        """slice2d: HxW (grayscale) or HxWx3 (RGB)"""
-        if slice2d.ndim == 3 and slice2d.shape[2] == 3:
-            slice2d = slice2d.astype(float)
-            if slice2d.max() > 1.0:
-                slice2d /= 255.0
-            cmap = None
-        else:
-            cmap = 'gray'
-
+    def show_slice(self, slice2d):
         if self.shape is None:
             self.shape = slice2d.shape[:2]
 
         if self.im is None:
             self.ax.axis('off')
-            self.im = self.ax.imshow(slice2d, cmap=cmap, aspect=self.aspect, origin='lower', interpolation='nearest', extent=extend)
+            self.im = self.ax.imshow(slice2d, cmap='gray', aspect=self.aspect, origin='lower', interpolation='nearest')
         else:
             self.im.set_data(slice2d)
-            if cmap:
-                self.im.set_clim(np.nanmin(slice2d), np.nanmax(slice2d))
+            self.im.set_clim(np.nanmin(slice2d), np.nanmax(slice2d))
+        
+    def show_segmentations(self, seg_slice2d):
+        if self.seg is None:
+            if seg_slice2d is not None:
+                self.seg = self.ax.imshow(seg_slice2d, aspect=self.aspect, origin='lower', interpolation='nearest')
+        else:
+            if seg_slice2d is not None:
+                self.seg.set_data(seg_slice2d)
+            else:
+                self.seg.remove()
+                self.seg = None
 
         self.draw_idle()
 
@@ -159,6 +175,7 @@ class SliceCanvas(FigureCanvas):
         self.cid_move = self.mpl_connect('motion_notify_event', self._on_move)
         self.cid_release = self.mpl_connect('button_release_event', self._on_release)
         self.cid_scroll = self.mpl_connect('scroll_event', self._on_scroll)
+        # self.cid_key_press = self.mpl_connect("key_press_event", self._on_key_press)
 
     def disable_interaction(self):
         if self.cid_press: self.mpl_disconnect(self.cid_press)
@@ -171,20 +188,35 @@ class SliceCanvas(FigureCanvas):
         self.pressed = True
         app = self.parent().parent()
         app.canvas_clicked(self)  # notify main app
-        if not self.zoom_enabled and self.on_drag:
+        if not self.zoom_enabled and not app.brush_enabled and self.on_drag:
             self.on_drag(event.xdata, event.ydata)
         self.prev_drag = (event.xdata, event.ydata)  # for panning
 
     def _on_move(self, event: MouseEvent):
         if event.inaxes != self.ax:
+            self.brush_cursor.set_visible(False)
             self.draw_idle()
             return
 
+        app = self.parent().parent()
+
         if not self.pressed:
-            return
+            if not app.brush_enabled:
+                self.brush_cursor.set_visible(False)
+                self.draw_idle()
+                return
+
+            self.brush_cursor.center = (event.xdata, event.ydata)
+            self.brush_cursor.radius = app.get_brush_radius()
+            self.brush_cursor.set_visible(True)
+            self.draw_idle()
+
         else: # Mouse Drag
             if self.zoom_enabled:
                 self._on_pan(event)
+            elif app.brush_enabled:
+                self.brush_cursor.center = (event.xdata, event.ydata)
+                app.apply_brush(self, event)
             else:
                 if self.on_drag:
                     self.on_drag(event.xdata, event.ydata)
@@ -192,6 +224,9 @@ class SliceCanvas(FigureCanvas):
     def _on_release(self, event: MouseEvent):
         self.pressed = False
         self.prev_drag = None
+        app = self.parent().parent()
+        if app.brush_enabled and not self.zoom_enabled:
+            app.apply_brush(self, event)
 
     def _on_scroll(self, event: MouseEvent):
         step = 1 if event.button == 'up' else -1
@@ -277,3 +312,11 @@ class SliceCanvas(FigureCanvas):
             self.ax.set_ylim(new_y0, new_y1)
 
         self.draw_idle()
+
+    def set_brush_color(self, rgba):
+        if hasattr(self, "brush_cursor"):
+            self.brush_cursor.set_facecolor(rgba)
+            r, g, b, _ = rgba
+            self.brush_cursor.set_edgecolor((r, g, b, 0.8))
+            self.draw_idle()
+
