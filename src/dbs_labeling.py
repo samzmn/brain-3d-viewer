@@ -1,5 +1,7 @@
 import sys
 import os
+if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+    os.environ.setdefault("QT_QPA_PLATFORM", "wayland")
 from typing import Tuple, Dict
 
 import numpy as np
@@ -158,7 +160,7 @@ class SliceCanvas(FigureCanvas):
                 color=(1.0, 0.4, 0.4),
                 alpha=0.6,
                 linestyle='--',
-                linewidth=0.8
+                linewidth=0.5
             )
 
             self.hline = self.ax.axhline(
@@ -166,7 +168,7 @@ class SliceCanvas(FigureCanvas):
                 color=(1.0, 0.4, 0.4),
                 alpha=0.6,
                 linestyle='--',
-                linewidth=0.8
+                linewidth=0.5
             )
         else:
             self.vline.set_xdata([x,x])
@@ -325,7 +327,7 @@ class SliceCanvas(FigureCanvas):
 
 
 class ViewerApp(QtWidgets.QMainWindow):
-    def __init__(self):
+    def __init__(self, test=False):
         super().__init__()
         self.setWindowTitle('Brain Viewer with Segmentation Tools')
         self.volume = None
@@ -342,6 +344,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.patient_id = "000"
 
         self.segmentation_exists = False
+        self.segmentation_opacity = 1.0
         self.thresholds = [0., 0.00001, 0.001, 0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.99, 0.9999, 0.999999, 0.9999999, 1.]
         self.seg_volume_rgb = None
         self.active_label = None
@@ -362,7 +365,9 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self._init_toolbar()
         self._init_layout()
-        # self._test_init() # initialize images
+
+        if test:
+            self._test_init() # initialize images
 
     def _init_toolbar(self):
         # ----------------------- TOP TOOL BAR -----------------------
@@ -669,7 +674,7 @@ class ViewerApp(QtWidgets.QMainWindow):
     def _make_seg_overlay(self, seg2d):
         """Given a seg2d RGBA slice, apply opacity and return overlay."""
         overlay = seg2d.copy()
-        overlay[..., 3] *= (self.opacity_slider.value() / 100.0) # Alpha
+        overlay[..., 3] *= self.segmentation_opacity # Alpha
         overlay = np.transpose(overlay, (1, 0, 2))
         overlay = np.fliplr(overlay)
         return overlay
@@ -695,7 +700,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.segmentation_exists and self.seg_checkbox.isChecked():
+        if self.segmentation_exists:
             seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, :, self.pos[2]])
             if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
@@ -716,7 +721,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.segmentation_exists and self.seg_checkbox.isChecked():
+        if self.segmentation_exists:
             seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, self.pos[1], :])
             if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
@@ -737,7 +742,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.segmentation_exists and self.seg_checkbox.isChecked():
+        if self.segmentation_exists:
             seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[self.pos[0], :, :])
             if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
@@ -1396,10 +1401,15 @@ class ViewerApp(QtWidgets.QMainWindow):
         img = nib.Nifti1Image(segmentation, affine=self.affine)
         nib.save(img, path)
 
-    def _toggle_seg_visibility(self, state):
+    def _toggle_seg_visibility(self, state: QtCore.Qt.CheckState):
+        if state == QtCore.Qt.Checked:
+            self.segmentation_opacity = self.opacity_slider.value() / 100.0
+        else:
+            self.segmentation_opacity = 0.0
         self._update_all()
 
     def _change_opacity(self, value):
+        self.segmentation_opacity = value / 100.0
         self._update_all()
 
     def _toggle_zoom_mode(self, is_enabled: bool):
@@ -1442,22 +1452,23 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.sagittal_canvas.show_empty()
         self.upsample_factor = float(self._init_upsample_factor)
 
-    def _test_init(self):
-        self.patient_id = "001"
-        data, aff = load_volume("./test_nifti_files/001/subject_001_T1_pre.nii.gz", np.float32)
+    def _test_init(self, root = "./test_nifti_files/dbs/004", patient_id = "004"):
+        self.patient_id = patient_id
+        data, aff = load_volume(f"{root}/subject_{patient_id}_T1_pre.nii.gz", np.float32)
         self.t1_volume = data
         self.t1_affine = aff
         self._load_new_volume(data, aff, modality="T1")
-        data, aff = load_volume("./test_nifti_files/001/subject_001_T2_merged.nii.gz", np.float32)
+        data, aff = load_volume(f"{root}/subject_{patient_id}_T2_merged.nii.gz", np.float32)
         self.t2_volume = data
         self.t2_affine = aff
         self._load_new_volume(data, aff, modality="T2")
 
         self.t1_radio.setEnabled(True)
         self.t2_radio.setEnabled(True)
+        self.t2_radio.setChecked(True)
 
-        self.brainmask = load_volume("./test_nifti_files/001/masks/brain_mask_of_subject_001.nii.gz")[0].astype(np.int8)
-        self.second_roi_mask = load_volume("./test_nifti_files/001/masks/second_subcortical_mask_of_subject_001.nii.gz")[0].astype(np.int8)
+        self.brainmask = load_volume(f"{root}/masks/brain_mask_of_subject_{patient_id}.nii.gz")[0].astype(np.int8)
+        self.second_roi_mask = load_volume(f"{root}/masks/second_subcortical_mask_of_subject_{patient_id}.nii.gz")[0].astype(np.int8)
 
         self.filter_checkbox.setChecked(True)
         rng = np.random.default_rng(0)
@@ -1474,7 +1485,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         
         for name, index in structures.items():
             data, _ = load_volume(
-                os.path.join("./test_nifti_files/001/masks/", f"{name}_prob_in_subject_{self.patient_id}.nii.gz"), np.float32)
+                os.path.join(f"{root}/labels/", f"{name}_prob_in_subject_{self.patient_id}.nii.gz"), np.float32)
             
             self.labels[index] = {
                 "name": name,
@@ -1489,11 +1500,13 @@ class ViewerApp(QtWidgets.QMainWindow):
         self._update_all()
 
 
-def main():
+def main(test = False):
     app = QtWidgets.QApplication(sys.argv)
-    viewer = ViewerApp()
+    if test:
+        print("Qt platform:", app.platformName())
+    viewer = ViewerApp(test=test)
     viewer.show()
     sys.exit(app.exec_())
 
 if __name__ == '__main__':
-    main()
+    main(test = True)
