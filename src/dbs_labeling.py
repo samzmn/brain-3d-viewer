@@ -130,20 +130,21 @@ class SliceCanvas(FigureCanvas):
             self.seg = None
         self.draw_idle()
 
-    def show_slice(self, slice2d, seg_slice2d=None, extend=None):
+    def show_slice(self, slice2d):
         if self.shape is None:
             self.shape = slice2d.shape[:2]
 
         if self.im is None:
             self.ax.axis('off')
-            self.im = self.ax.imshow(slice2d, cmap='gray', aspect=self.aspect, origin='lower', interpolation='nearest', extent=extend)
+            self.im = self.ax.imshow(slice2d, cmap='gray', aspect=self.aspect, origin='lower', interpolation='nearest')
         else:
             self.im.set_data(slice2d)
             self.im.set_clim(np.nanmin(slice2d), np.nanmax(slice2d))
         
+    def show_segmentations(self, seg_slice2d):
         if self.seg is None:
             if seg_slice2d is not None:
-                self.seg = self.ax.imshow(seg_slice2d, aspect=self.aspect, origin='lower', interpolation='nearest', extent=extend)
+                self.seg = self.ax.imshow(seg_slice2d, aspect=self.aspect, origin='lower', interpolation='nearest')
         else:
             if seg_slice2d is not None:
                 self.seg.set_data(seg_slice2d)
@@ -453,7 +454,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.addToolBar(QtCore.Qt.TopToolBarArea, toolbar2)
 
         self.filter_checkbox = QtWidgets.QCheckBox("Apply Filter ")
-        self.filter_checkbox.setChecked(True)
+        self.filter_checkbox.setChecked(False)
         self.filter_checkbox.stateChanged.connect(self._toggle_filter_checkbox)
         toolbar2.addWidget(self.filter_checkbox)
 
@@ -654,7 +655,7 @@ class ViewerApp(QtWidgets.QMainWindow):
             self.denoise_slider.setValue(60)
 
     def _on_clahe_slider_change(self, value):
-        self._update_all()
+        self._update_2d_slices()
 
     # ---------------- 2D slices ----------------
     def _apply_roi_filter(self, slice2d, roi_mask):
@@ -687,7 +688,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         slice2d = np.fliplr(slice2d.T)
         return slice2d, None
     
-    def _get_axial(self) -> Tuple[np.ndarray, np.ndarray]:
+    def _get_axial(self) -> np.ndarray:
         slice2d = self.volume[:, :, self.pos[2]]
         slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
 
@@ -700,15 +701,9 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.segmentation_exists:
-            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, :, self.pos[2]])
-            if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
-                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
-        else:
-            seg_slice2d = None
-        return slice2d, seg_slice2d
+        return slice2d
 
-    def _get_coronal(self) -> Tuple[np.ndarray, np.ndarray]:
+    def _get_coronal(self) -> np.ndarray:
         slice2d = self.volume[:, self.pos[1], :]
         slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
         
@@ -721,15 +716,9 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
-        if self.segmentation_exists:
-            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, self.pos[1], :])
-            if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
-                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
-        else:
-            seg_slice2d = None
-        return slice2d, seg_slice2d
+        return slice2d
 
-    def _get_sagittal(self) -> Tuple[np.ndarray, np.ndarray]:
+    def _get_sagittal(self) -> np.ndarray:
         slice2d = self.volume[self.pos[0], :, :]
         slice2d = np.fliplr(slice2d.T)  # transpose for correct orientation
         
@@ -742,14 +731,35 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
             slice2d = fast_mri_slice_upsample(slice2d, self.upsample_factor)
 
+        return slice2d
+
+    def _get_axial_segmentation(self) -> np.ndarray:
+        if self.segmentation_exists:
+            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, :, self.pos[2]])
+            if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
+                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
+        else:
+            seg_slice2d = None
+        return seg_slice2d
+    
+    def _get_coronal_segmentation(self) -> np.ndarray:
+        if self.segmentation_exists:
+            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, self.pos[1], :])
+            if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
+                seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
+        else:
+            seg_slice2d = None
+        return seg_slice2d
+    
+    def _get_sagittal_segmentation(self) -> np.ndarray:
         if self.segmentation_exists:
             seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[self.pos[0], :, :])
             if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
         else:
             seg_slice2d = None
-        return slice2d, seg_slice2d
-
+        return seg_slice2d
+    
     def _voxel_to_display(self, v):
         return (v + 0.5) * self._init_upsample_factor
 
@@ -770,15 +780,18 @@ class ViewerApp(QtWidgets.QMainWindow):
             seg_labels[mask] = label_idx
         return seg_labels
     
-    # ---------------- Update Everything -----------------------
-    def _update_all(self):
-        # update 2D images
-        self.axial_canvas.show_slice(*self._get_axial())
-        self.coronal_canvas.show_slice(*self._get_coronal())
-        self.sagittal_canvas.show_slice(*self._get_sagittal())
-        # self.axial_canvas_2.show_slice(*self._get_normal_axial())
-        
-        # update crosshairs: compute pixel coords for each canvas
+    # ---------------- Update Canvases -----------------------
+    def _update_2d_slices(self):
+        self.axial_canvas.show_slice(self._get_axial())
+        self.coronal_canvas.show_slice(self._get_coronal())
+        self.sagittal_canvas.show_slice(self._get_sagittal())
+
+    def _update_2d_segmentations(self):
+        self.axial_canvas.show_segmentations(self._get_axial_segmentation())
+        self.coronal_canvas.show_segmentations(self._get_coronal_segmentation())
+        self.sagittal_canvas.show_segmentations(self._get_sagittal_segmentation())
+
+    def _update_crosshairs(self):
         self.axial_canvas.set_crosshair(
             self._voxel_to_display(self.shape[0] - 1 - self.pos[0]),
             self._voxel_to_display(self.pos[1])
@@ -794,10 +807,7 @@ class ViewerApp(QtWidgets.QMainWindow):
             self._voxel_to_display(self.pos[2])
         )
 
-        # update 3D marker
-        self._update_status()
-
-        # sync sliders with pos[]
+    def _update_canvas_sliders(self):
         self.axial_slider.blockSignals(True)
         self.coronal_slider.blockSignals(True)
         self.sagittal_slider.blockSignals(True)
@@ -813,6 +823,22 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.axial_label.setText(str(self.pos[2] + 1))
         self.coronal_label.setText(str(self.pos[1] + 1))
         self.sagittal_label.setText(str(self.pos[0] + 1))
+
+    def _update_all(self):
+        # update 2D images
+        self._update_2d_slices()
+
+        # update 2D segmentations
+        self._update_2d_segmentations()
+        
+        # update crosshairs: compute pixel coords for each canvas
+        self._update_crosshairs()
+
+        # update 3D marker
+        self._update_status()
+
+        # sync sliders with pos[]
+        self._update_canvas_sliders()
 
     # ---------------- Canvas click handling ----------------
     def canvas_clicked(self, canvas):
@@ -1092,7 +1118,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.labels[self.active_label]["prob_map"] = shifted
         
         self._construct_seg_rgb_volume()
-        self._update_all()
+        self._update_2d_segmentations()
 
     def _resize_label_3d(self, sign):
         """
@@ -1112,7 +1138,8 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self.labels[self.active_label]["threshold"] = threshold_idx
         self._construct_seg_rgb_volume()
-        self._update_all()
+        self._update_2d_segmentations()
+        self._update_status()
 
     def _rotate_label_3d(self, angle_deg=5):
         pass
@@ -1147,7 +1174,7 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self._paint_circle(canvas, cx, cy)
         self._construct_seg_rgb_volume()
-        self._update_all()
+        self._update_2d_segmentations()
 
     def _paint_circle(self, canvas, cx, cy):
         rr = self.brush_radius - 1
@@ -1217,22 +1244,22 @@ class ViewerApp(QtWidgets.QMainWindow):
                     self.volume = self.t2_volume
                 self.affine = self.t2_affine
 
-        self._update_all()
+        self._update_2d_slices()
 
-    def _toggle_filter_checkbox(self, state):
+
+    def _toggle_filter_checkbox(self, state: QtCore.Qt.CheckState):
         enabled = (state == QtCore.Qt.Checked)
         if enabled:
             if self.current_modality == "T1":
                 self.volume = self._apply_volume_normalization(self.t1_volume, self.brainmask, pmin=5, pmax=95)
             else:
                 self.volume = self._apply_volume_normalization(self.t2_volume, self.brainmask, pmin=3, pmax=97)
-                # self.volume = self.t2_volume
         else:
             if self.current_modality == "T1":
                 self.volume = self.t1_volume
             else:
                 self.volume = self.t2_volume
-        self._update_all()
+        self._update_2d_slices()
 
     def _apply_volume_normalization(self, volume: np.ndarray, brainmask: np.ndarray = None, pmin=1, pmax=99) -> np.ndarray:
         volume = volume.copy()
@@ -1263,11 +1290,15 @@ class ViewerApp(QtWidgets.QMainWindow):
             self.upsample_slider.setEnabled(False)
             self.upsample_slider_label.setText(f" X {self.upsample_factor}  ")
 
-        self._update_all()
+        self._update_2d_slices()
+        self._update_2d_segmentations()
+        self._update_status()
 
     def _upsample_slider_change(self, value):
         self.upsample_factor = float(value)
-        self._update_all()
+        self._update_2d_slices()
+        self._update_2d_segmentations()
+        self._update_status()
 
     # ---------------- Load volume ----------------
     def _load_t1_volume(self):
@@ -1406,11 +1437,11 @@ class ViewerApp(QtWidgets.QMainWindow):
             self.segmentation_opacity = self.opacity_slider.value() / 100.0
         else:
             self.segmentation_opacity = 0.0
-        self._update_all()
+        self._update_2d_segmentations()
 
     def _change_opacity(self, value):
         self.segmentation_opacity = value / 100.0
-        self._update_all()
+        self._update_2d_segmentations()
 
     def _toggle_zoom_mode(self, is_enabled: bool):
         if is_enabled:
@@ -1470,7 +1501,6 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.brainmask = load_volume(f"{root}/masks/brain_mask_of_subject_{patient_id}.nii.gz")[0].astype(np.int8)
         self.second_roi_mask = load_volume(f"{root}/masks/second_subcortical_mask_of_subject_{patient_id}.nii.gz")[0].astype(np.int8)
 
-        self.filter_checkbox.setChecked(True)
         rng = np.random.default_rng(0)
         structures = {
             "STN_lh": 1,
