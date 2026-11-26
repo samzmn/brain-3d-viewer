@@ -249,7 +249,8 @@ class ViewerApp(QtWidgets.QMainWindow):
         if self.patient_id != 0:
             message += f"ID: {self.patient_id}    "
         if self.position is not None:
-            message += f"position (x,y,z): {self.position[0]}, {self.position[1]}, {self.position[2]}    "
+            message += f"position (x,y,z): ({self.position[0]}, {self.position[1]}, {self.position[2]})"
+            message += f" = {self.backup_volume[self.position[0], self.position[1], self.position[2]]}    "
         if self.shape is not None:
             message += f"resolution: {self.shape[0] * self.upsample_factor:.0f}, {self.shape[1] * self.upsample_factor:.0f}, {self.shape[2] * self.upsample_factor:.0f}"
         
