@@ -12,10 +12,10 @@ from matplotlib.figure import Figure
 from matplotlib.backend_bases import MouseEvent
 import matplotlib.patches as patches
 
+from widgets import Segmentation3DWidget
 from utils import load_volume, resource_path, fast_mri_slice_upsample, fast_seg_slice_upsample
+from segmenting import shift_prob_map, rotate_3d_volume
 import enhance
-import segmenting
-
 
 # ------------------------------------------------------------
 # LabelPanel: shows label colors + selection
@@ -328,6 +328,7 @@ class SliceCanvas(FigureCanvas):
 
 
 class ViewerApp(QtWidgets.QMainWindow):
+
     def __init__(self, test=False):
         super().__init__()
         self.setWindowTitle('Brain Viewer with Segmentation Tools')
@@ -611,7 +612,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.axial_canvas = SliceCanvas(self, title="axial",)
         self.coronal_canvas = SliceCanvas(self, title="coronal",)
         self.sagittal_canvas = SliceCanvas(self, title="sagittal",)
-        self.axial_canvas_2 = SliceCanvas(self, title="")
+        self.viewer_3d = Segmentation3DWidget(self)
 
         for c in (self.axial_canvas, self.coronal_canvas, self.sagittal_canvas):
             c.enable_interaction()  
@@ -672,21 +673,10 @@ class ViewerApp(QtWidgets.QMainWindow):
             # slice2d = enhance.roi_window_tighten(slice2d, roi_mask, low_pct=1, high_pct=99)
         return slice2d
 
-    def _make_seg_overlay(self, seg2d):
+    def _make_seg_overlay(self, seg2d: np.typing.NDArray) -> np.typing.NDArray:
         """Given a seg2d RGBA slice, apply opacity and return overlay."""
-        overlay = seg2d.copy()
-        overlay[..., 3] *= self.segmentation_opacity # Alpha
-        overlay = np.transpose(overlay, (1, 0, 2))
-        overlay = np.fliplr(overlay)
-        return overlay
-
-    def _get_normal_axial(self) -> Tuple[np.ndarray, np.ndarray]:
-        if self.axial_canvas_2.ax is not None:
-            self.axial_canvas_2.ax.set_xlim((1 / self.upsample_factor) * np.array(self.axial_canvas.ax.get_xlim(), dtype=np.float64))
-            self.axial_canvas_2.ax.set_ylim((1 / self.upsample_factor) * np.array(self.axial_canvas.ax.get_ylim(), dtype=np.float64))
-        slice2d = self.volume[:, :, self.pos[2]]
-        slice2d = np.fliplr(slice2d.T)
-        return slice2d, None
+        # overlay = np.transpose(seg2d, (1, 0))
+        return np.fliplr(seg2d.T)
     
     def _get_axial(self) -> np.ndarray:
         slice2d = self.volume[:, :, self.pos[2]]
@@ -735,7 +725,11 @@ class ViewerApp(QtWidgets.QMainWindow):
 
     def _get_axial_segmentation(self) -> np.ndarray:
         if self.segmentation_exists:
-            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, :, self.pos[2]])
+            slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, :, self.pos[2]])
+            seg_slice2d = np.zeros((*slice2d.shape, 4), dtype=np.float64)
+            for idx, label in self.labels.items():
+                seg_slice2d[slice2d == idx] = label["color"]
+            seg_slice2d[..., 3] *= self.segmentation_opacity # Alpha
             if self.upsample_enabled and self.axial_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
         else:
@@ -744,7 +738,11 @@ class ViewerApp(QtWidgets.QMainWindow):
     
     def _get_coronal_segmentation(self) -> np.ndarray:
         if self.segmentation_exists:
-            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, self.pos[1], :])
+            slice2d = self._make_seg_overlay(self.seg_volume_rgb[:, self.pos[1], :])
+            seg_slice2d = np.zeros((*slice2d.shape, 4), dtype=np.float64)
+            for idx, label in self.labels.items():
+                seg_slice2d[slice2d == idx] = label["color"]
+            seg_slice2d[..., 3] *= self.segmentation_opacity # Alpha
             if self.upsample_enabled and self.coronal_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
         else:
@@ -753,7 +751,11 @@ class ViewerApp(QtWidgets.QMainWindow):
     
     def _get_sagittal_segmentation(self) -> np.ndarray:
         if self.segmentation_exists:
-            seg_slice2d = self._make_seg_overlay(self.seg_volume_rgb[self.pos[0], :, :])
+            slice2d = self._make_seg_overlay(self.seg_volume_rgb[self.pos[0], :, :])
+            seg_slice2d = np.zeros((*slice2d.shape, 4), dtype=np.float64)
+            for idx, label in self.labels.items():
+                seg_slice2d[slice2d == idx] = label["color"]
+            seg_slice2d[..., 3] *= self.segmentation_opacity # Alpha
             if self.upsample_enabled and self.sagittal_resolution_checkbox.isChecked():
                 seg_slice2d = fast_seg_slice_upsample(seg_slice2d, self.upsample_factor)
         else:
@@ -766,20 +768,21 @@ class ViewerApp(QtWidgets.QMainWindow):
 # ---------------- construction of segmentation rgb volume -------------------------
     def _construct_seg_rgb_volume(self,):
         h, w, d = self.volume.shape
-        self.seg_volume_rgb = np.zeros((h, w, d, 4), dtype=np.float32)
-        for _, label in reversed(self.labels.items()):
-            color = label["color"]  # (R, G, B, A)
-            mask = (label["prob_map"] > self.thresholds[label["threshold"]])
-            self.seg_volume_rgb[mask, :] = color
-
-    def _construct_seg_labels(self,) -> np.ndarray:
-        h, w, d = self.volume.shape
-        seg_labels = np.zeros((h, w, d), dtype=np.uint8)
+        self.seg_volume_rgb = np.zeros((h, w, d), dtype=np.float64)
         for label_idx, label in reversed(self.labels.items()):
             mask = (label["prob_map"] > self.thresholds[label["threshold"]])
-            seg_labels[mask] = label_idx
-        return seg_labels
-    
+            for axis in range(3):
+                rotation_angle = label["rotation"][axis] % 360
+                if rotation_angle != 0:
+                    mask = rotate_3d_volume(
+                        mask, 
+                        rotation_angle,
+                        axis=axis,
+                        order=0,
+                        dtype=np.bool
+                    )
+            self.seg_volume_rgb[mask] = label_idx
+
     # ---------------- Update Canvases -----------------------
     def _update_2d_slices(self):
         self.axial_canvas.show_slice(self._get_axial())
@@ -790,6 +793,7 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.axial_canvas.show_segmentations(self._get_axial_segmentation())
         self.coronal_canvas.show_segmentations(self._get_coronal_segmentation())
         self.sagittal_canvas.show_segmentations(self._get_sagittal_segmentation())
+        self._update_3d_viewer()
 
     def _update_crosshairs(self):
         self.axial_canvas.set_crosshair(
@@ -824,6 +828,10 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.coronal_label.setText(str(self.pos[1] + 1))
         self.sagittal_label.setText(str(self.pos[0] + 1))
 
+    def _update_3d_viewer(self):
+        if self.segmentation_exists:
+            self.viewer_3d.set_segmentation(self.seg_volume_rgb, self.affine, self.labels, self.segmentation_opacity)
+
     def _update_all(self):
         # update 2D images
         self._update_2d_slices()
@@ -839,6 +847,9 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         # sync sliders with pos[]
         self._update_canvas_sliders()
+
+        # update 3D viewer
+        self._update_3d_viewer()
 
     # ---------------- Canvas click handling ----------------
     def canvas_clicked(self, canvas):
@@ -919,32 +930,32 @@ class ViewerApp(QtWidgets.QMainWindow):
         self._clear_layout(grid)
 
         # 2) Re-create slider + labels + buttons
-        axial_row = QtWidgets.QHBoxLayout()
-        axial_row.addWidget(self.axial_label)
-        axial_row.addWidget(self.axial_slider)
-        axial_row.addWidget(self.axial_max_btn)
-        grid.addLayout(axial_row, 0, 0)
+        axial_box = QtWidgets.QHBoxLayout()
+        axial_box.addWidget(self.axial_label)
+        axial_box.addWidget(self.axial_slider)
+        axial_box.addWidget(self.axial_max_btn)
+        grid.addLayout(axial_box, 0, 0)
 
-        coronal_row = QtWidgets.QHBoxLayout()
-        coronal_row.addWidget(self.coronal_label)
-        coronal_row.addWidget(self.coronal_slider)
-        coronal_row.addWidget(self.coronal_max_btn)
-        grid.addLayout(coronal_row, 0, 1)
+        coronal_box = QtWidgets.QHBoxLayout()
+        coronal_box.addWidget(self.coronal_label)
+        coronal_box.addWidget(self.coronal_slider)
+        coronal_box.addWidget(self.coronal_max_btn)
+        grid.addLayout(coronal_box, 0, 1)
 
-        sagittal_row = QtWidgets.QHBoxLayout()
-        sagittal_row.addWidget(self.sagittal_label)
-        sagittal_row.addWidget(self.sagittal_slider)
-        sagittal_row.addWidget(self.sagittal_max_btn)
-        grid.addLayout(sagittal_row, 2, 0)
+        sagittal_box = QtWidgets.QHBoxLayout()
+        sagittal_box.addWidget(self.sagittal_label)
+        sagittal_box.addWidget(self.sagittal_slider)
+        sagittal_box.addWidget(self.sagittal_max_btn)
+        grid.addLayout(sagittal_box, 2, 0)
 
-        axial_row_2 = QtWidgets.QHBoxLayout()
-        grid.addLayout(axial_row_2, 2, 1)
+        viewer_3d_box = QtWidgets.QHBoxLayout()
+        grid.addLayout(viewer_3d_box, 2, 1)
 
         # 3) Re-add canvases
         grid.addWidget(self.axial_canvas,    1, 0)
         grid.addWidget(self.coronal_canvas,  1, 1)
         grid.addWidget(self.sagittal_canvas, 3, 0)
-        grid.addWidget(self.axial_canvas_2,  3, 1)
+        grid.addWidget(self.viewer_3d,  3, 1)
 
         # 4) Restore good stretch factors
         grid.setRowStretch(1, 1)
@@ -1114,7 +1125,7 @@ class ViewerApp(QtWidgets.QMainWindow):
             if arrow_key == "right": dy = -1
 
         prob = self.labels[self.active_label]["prob_map"]
-        shifted = segmenting.shift_prob_map(prob, dx, dy, dz)
+        shifted = shift_prob_map(prob, dx, dy, dz)
         self.labels[self.active_label]["prob_map"] = shifted
         
         self._construct_seg_rgb_volume()
@@ -1142,7 +1153,22 @@ class ViewerApp(QtWidgets.QMainWindow):
         self._update_status()
 
     def _rotate_label_3d(self, angle_deg=5):
-        pass
+        view = self.focused_canvas.title.lower()
+
+        # Rotation axis in (X, Y, Z) array coordinates
+        if view == "axial":
+            axis = 2
+        elif view == "coronal":
+            axis = 1
+        elif view == "sagittal":
+            axis = 0
+        else:
+            raise ValueError(f"Unknown canvas view: {view}")
+
+        self.labels[self.active_label]["rotation"][axis] += angle_deg
+
+        self._construct_seg_rgb_volume()
+        self._update_2d_segmentations()
 
     # ---------------- Brush Toolbar callbacks ---------------
     def _toggle_brush_mode(self, enabled):
@@ -1246,7 +1272,6 @@ class ViewerApp(QtWidgets.QMainWindow):
 
         self._update_2d_slices()
 
-
     def _toggle_filter_checkbox(self, state: QtCore.Qt.CheckState):
         enabled = (state == QtCore.Qt.Checked)
         if enabled:
@@ -1310,8 +1335,8 @@ class ViewerApp(QtWidgets.QMainWindow):
         
         self.patient_id = os.path.basename(path).split("_")[1]
 
-        data, aff = load_volume(path, np.float32)
-        self.t1_volume = data.astype(np.float32)
+        data, aff = load_volume(path, np.float64)
+        self.t1_volume = data.astype(np.float64)
         self.t1_affine = aff
         self._load_new_volume(data, aff, modality="T1")
         self.t1_radio.setChecked(True)
@@ -1327,8 +1352,8 @@ class ViewerApp(QtWidgets.QMainWindow):
         
         self.patient_id = os.path.basename(path).split("_")[1]
 
-        data, aff = load_volume(path, np.float32)
-        self.t2_volume = data.astype(np.float32)
+        data, aff = load_volume(path, np.float64)
+        self.t2_volume = data.astype(np.float64)
         self.t2_affine = aff
         self._load_new_volume(data, aff, modality="T2")
         self.t2_radio.setChecked(True)
@@ -1359,7 +1384,6 @@ class ViewerApp(QtWidgets.QMainWindow):
         self.axial_canvas.aspect = sy / sx
         self.coronal_canvas.aspect = sz / sx
         self.sagittal_canvas.aspect = sz / sy
-        self.axial_canvas_2.aspect = sy / sx
 
         # update slider ranges
         self.axial_slider.setRange(0, self.shape[2] - 1)
@@ -1404,13 +1428,14 @@ class ViewerApp(QtWidgets.QMainWindow):
         
         for name, index in structures.items():
             data, _ = load_volume(
-                os.path.join(path, f"{name}_prob_in_subject_{self.patient_id}.nii.gz"), np.float32)
+                os.path.join(path, f"{name}_prob_in_subject_{self.patient_id}.nii.gz"), np.float64)
             
             self.labels[index] = {
                 "name": name,
                 "prob_map": data,
-                "color": np.array(tuple(rng.random(3)) + (1.0,), dtype=np.float32),
+                "color": np.array(tuple(rng.random(3)) + (1.0,), dtype=np.float64),
                 "threshold": 10,
+                "rotation" : [0, 0, 0],
             }
 
         self.segmentation_exists = True
@@ -1427,8 +1452,9 @@ class ViewerApp(QtWidgets.QMainWindow):
                                                         "NIfTI (*.nii.gz *.nii)")
         if not path:
             return
-        
-        segmentation = self._construct_seg_labels()
+
+        self._construct_seg_rgb_volume()
+        segmentation = self.seg_volume_rgb.astype(np.uint8)
         img = nib.Nifti1Image(segmentation, affine=self.affine)
         nib.save(img, path)
 
@@ -1485,11 +1511,11 @@ class ViewerApp(QtWidgets.QMainWindow):
 
     def _test_init(self, root = "./test_nifti_files/dbs/004", patient_id = "004"):
         self.patient_id = patient_id
-        data, aff = load_volume(f"{root}/subject_{patient_id}_T1_pre.nii.gz", np.float32)
+        data, aff = load_volume(f"{root}/subject_{patient_id}_T1_pre.nii.gz", np.float64)
         self.t1_volume = data
         self.t1_affine = aff
         self._load_new_volume(data, aff, modality="T1")
-        data, aff = load_volume(f"{root}/subject_{patient_id}_T2_merged.nii.gz", np.float32)
+        data, aff = load_volume(f"{root}/subject_{patient_id}_T2_merged.nii.gz", np.float64)
         self.t2_volume = data
         self.t2_affine = aff
         self._load_new_volume(data, aff, modality="T2")
@@ -1515,13 +1541,14 @@ class ViewerApp(QtWidgets.QMainWindow):
         
         for name, index in structures.items():
             data, _ = load_volume(
-                os.path.join(f"{root}/labels/", f"{name}_prob_in_subject_{self.patient_id}.nii.gz"), np.float32)
+                os.path.join(f"{root}/labels/", f"{name}_prob_in_subject_{self.patient_id}.nii.gz"), np.float64)
             
             self.labels[index] = {
-                "name": name,
-                "prob_map": data,
-                "color": np.array(tuple(rng.random(3)) + (1.0,), dtype=np.float32),
-                "threshold": 10,
+                "name" : name,
+                "prob_map" : data,
+                "color" : np.array(tuple(rng.random(3)) + (1.0,), dtype=np.float64),
+                "threshold" : 10,
+                "rotation" : [0, 0, 0]
             }
 
         self.segmentation_exists = True

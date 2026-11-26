@@ -11,6 +11,10 @@ import matplotlib.patches as patches
 from utils import load_volume, resource_path, fast_mri_slice_upsample
 import enhance
 
+import pyvista as pv
+from skimage.measure import marching_cubes
+from pyvistaqt import QtInteractor
+
 # ------------------------------------------------------------
 # LabelPanel: shows label colors + selection
 # ------------------------------------------------------------
@@ -254,7 +258,7 @@ class SliceCanvas(FigureCanvas):
         app = self.parent().parent()
         app.canvas_clicked(self)  # notify main app
         if not self.zoom_enabled and not app.brush_enabled and self.on_drag:
-            self.on_drag(event.xdata, event.ydata)
+            self.on_drag(event.xdata, event.ydata) # for moving the position and cross hair
         self.prev_drag = (event.xdata, event.ydata)  # for panning
 
     def _on_move(self, event: MouseEvent):
@@ -385,3 +389,123 @@ class SliceCanvas(FigureCanvas):
             self.brush_cursor.set_edgecolor((r, g, b, 0.8))
             self.draw_idle()
 
+
+class Segmentation3DWidget(QtWidgets.QWidget):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.plotter = QtInteractor(self)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.plotter)
+
+        self.plotter.set_background("#000000")
+        self.plotter.add_axes()
+        self.plotter.show_axes()
+
+    def set_segmentation(
+        self,
+        segmentation,
+        affine,
+        labels,
+        opacity=1.0,
+    ):
+        """
+        segmentation:
+            NumPy array with shape (X, Y, Z)
+
+        affine:
+            4x4 NIfTI voxel-to-world affine
+
+        """
+
+        segmentation = np.asarray(segmentation)
+        affine = np.asarray(affine)
+
+        # if segmentation.ndim != 3:
+        #     raise ValueError(
+        #         "Segmentation must have shape (X, Y, Z)"
+        #     )
+
+        # if affine.shape != (4, 4):
+        #     raise ValueError("Affine must be 4x4")
+
+        self.plotter.clear()
+
+        for c in range(1, 9):
+            # Convert to binary mask
+            mask = segmentation == c
+
+            if not np.any(mask):
+                continue
+
+            # Pad to ensure closed surfaces at image boundaries
+            padded_mask = np.pad(
+                mask.astype(np.uint8),
+                pad_width=1,
+                mode="constant",
+                constant_values=0
+            )
+
+            # Extract surface using marching cubes
+            vertices, faces, normals, values = marching_cubes(
+                padded_mask.astype(np.float32),
+                level=0.5
+            )
+
+            # Correct coordinates because of padding
+            vertices -= 1.0
+
+            # Convert voxel coordinates to world coordinates
+            world_vertices = (
+                vertices @ affine[:3, :3].T
+                + affine[:3, 3]
+            )
+
+            # PyVista face format:
+            # [3, vertex_0, vertex_1, vertex_2, ...]
+            faces_pv = np.column_stack([
+                np.full(len(faces), 3),
+                faces
+            ]).astype(np.int64)
+
+            faces_pv = faces_pv.ravel()
+
+            # Construct mesh
+            mesh = pv.PolyData(
+                world_vertices,
+                faces_pv
+            )
+
+            # Reverse winding if affine includes a reflection
+            if np.linalg.det(affine[:3, :3]) < 0:
+                mesh.flip_faces()
+
+            # Smooth mesh geometry
+            mesh = mesh.smooth(
+                n_iter=20,
+                relaxation_factor=0.01
+            )
+
+            # Display mesh
+            name = labels[c]["name"]
+                
+            color = labels[c]["color"]
+
+            self.plotter.add_mesh(
+                mesh,
+                name=name,
+                color=color,
+                opacity=opacity,
+                smooth_shading=True,
+                show_edges=False
+            )
+
+        self.plotter.reset_camera()
+        self.plotter.render()
+
+    def closeEvent(self, event):
+        self.plotter.close()
+        super().closeEvent(event)
